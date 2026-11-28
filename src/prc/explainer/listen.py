@@ -15,7 +15,8 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections import Counter, defaultdict
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -56,8 +57,10 @@ NUMBERS = {
     )
 }
 
-GOOD = "The user gets s2e3, and ErrNotExist stays in next_episode.py."
-BAD = "The user gets sezz three, and er knot eggs isst stays in next epp so dee pie."
+# End the sentence at the error name so the recognizer does not inflect "exist"
+# to agree with a following verb. Both controls use the same carrier phrases.
+GOOD = "The user gets s2e3. The constant is ErrNotExist. Look in next_episode.py."
+BAD = "The user gets sezz three. The constant is er knot eggs isst. Look in next epp so dee pie."
 
 
 class ListenError(RuntimeError):
@@ -93,38 +96,50 @@ def _words(text: str) -> list[str]:
 def check_tokens(board: dict[str, Any], transcript: str) -> list[TokenCheck]:
     said = Counter(t for s in board["scenes"] for line in scripted(s) for t in code_tokens(line))
     expected = {token: "".join(_words(heard_as(token))) for token in said}
-    aliases: dict[str, list[str]] = defaultdict(list)
+    demand: Counter[str] = Counter()
     for token, spelling in expected.items():
-        aliases[spelling].append(token)
+        demand[spelling] += said[token]
 
     words = _words(transcript)
-    # Only whole words can start or end an occurrence. Claim longer spans
-    # first so nested identifiers cannot reuse part of the same occurrence.
-    limit = max(map(len, aliases), default=0)
-    candidates = []
+    # Only whole words can start or end an occurrence. Claim longer spellings
+    # first so a nested name cannot take the only match for a longer one.
+    limit = max(map(len, demand), default=0)
+    candidates: list[tuple[int, int, str]] = []
     for start in range(len(words)):
         spelling = ""
         for end in range(start, len(words)):
             spelling += words[end]
             if len(spelling) > limit:
                 break
-            if spelling in aliases:
-                candidates.append((-len(spelling), start, end + 1, spelling))
+            if spelling in demand:
+                candidates.append((start, end + 1, spelling))
+
+    starts = [start for start, _, _ in candidates]
+    ends = sorted(end for _, end, _ in candidates)
+
+    def priority(candidate: tuple[int, int, str]) -> tuple[int, int, int]:
+        start, end, spelling = candidate
+        # Among matches of the same length, prefer the one that leaves more
+        # other matches available. Count overlaps without comparing every pair.
+        overlaps = bisect_left(starts, end) - bisect_right(ends, start)
+        return -len(spelling), overlaps, start
 
     heard: Counter[str] = Counter()
     used: set[int] = set()
-    for _, start, end, spelling in sorted(candidates):
+    for start, end, spelling in sorted(candidates, key=priority):
         span = range(start, end)
-        if used.intersection(span):
+        if heard[spelling] >= demand[spelling] or used.intersection(span):
             continue
         used.update(span)
-        for token in aliases[spelling]:
-            if heard[token] < said[token]:
-                heard[token] += 1
-                break
-    return [
-        TokenCheck(token, expected[token], count, heard[token]) for token, count in said.items()
-    ]
+        heard[spelling] += 1
+
+    checks = []
+    for token, count in said.items():
+        spelling = expected[token]
+        matched = min(count, heard[spelling])
+        heard[spelling] -= matched
+        checks.append(TokenCheck(token, spelling, count, matched))
+    return checks
 
 
 def _muesli_cli() -> Path | None:

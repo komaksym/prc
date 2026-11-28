@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tarfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_failed_release_runs_keep_separate_evidence(tmp_path: Path) -> None:
-    import os
-
+@pytest.mark.parametrize("offline", [False, True], ids=["online", "offline"])
+def test_failed_release_runs_keep_separate_evidence(tmp_path: Path, offline: bool) -> None:
     root = tmp_path / "project"
     (root / "scripts").mkdir(parents=True)
     script = root / "scripts/verify-release.sh"
@@ -31,16 +33,27 @@ def test_failed_release_runs_keep_separate_evidence(tmp_path: Path) -> None:
     commands = tmp_path / "bin"
     commands.mkdir()
     uv = commands / "uv"
-    uv.write_text("#!/bin/sh\necho stopped-before-sync >&2\nexit 17\n")
+    uv.write_text(
+        "#!/bin/sh\n"
+        'if [ "$*" = "cache dir" ]; then dirname "$0"; exit 0; fi\n'
+        'echo "stopped-before-sync HF=${HF_HUB_OFFLINE:-unset} Whisper=${PRC_WHISPER_OFFLINE:-unset}" >&2\n'
+        "exit 17\n"
+    )
     uv.chmod(0o755)
     env = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}"}
+    env.pop("HF_HUB_OFFLINE", None)
+    env.pop("PRC_WHISPER_OFFLINE", None)
     proof = root / "artifacts/release/verify"
+    command = ["bash", str(script)]
+    if offline:
+        command.append("--offline")
     for _ in range(2):
-        result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
         assert result.returncode == 17, result.stderr
     logs = list(proof.rglob("sync.log"))
     assert len(logs) == 2, f"expected two preserved run logs, found {logs}"
-    assert all("stopped-before-sync" in log.read_text() for log in logs)
+    setting = "1" if offline else "unset"
+    assert all(f"HF={setting} Whisper={setting}" in log.read_text() for log in logs)
     for path in proof.glob("run-*/checkout.txt"):
         checkout = Path(path.read_text().strip())
         assert (checkout / "tests/test_card_receipts.py").read_text() == test.read_text()
@@ -104,8 +117,6 @@ def test_installed_video_extra_can_use_the_available_browser(tmp_path: Path) -> 
         check=False,
     )  # fmt: skip
     assert installed.returncode == 0, installed.stderr
-    import os
-
     doctor_env = dict(os.environ)
     cached = doctor_env.get("PLAYWRIGHT_BROWSERS_PATH") or str(
         ROOT / "artifacts" / "release" / "browser-cache"

@@ -18,7 +18,7 @@ if [ "$#" -ne 0 ]; then
 fi
 
 if [ -n "$UV_OFFLINE" ]; then
-  export PRC_WHISPER_OFFLINE=1
+  export HF_HUB_OFFLINE=1 PRC_WHISPER_OFFLINE=1
   cache_dir="$(uv cache dir 2>/dev/null || true)"
   if [ -z "$cache_dir" ] || [ ! -d "$cache_dir" ] || [ -z "$(ls -A "$cache_dir" 2>/dev/null)" ]; then
     echo "verify-release.sh --offline needs a warm uv cache (empty or missing: ${cache_dir:-unknown}); run without --offline once to populate it from uv.lock." >&2

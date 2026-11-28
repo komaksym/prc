@@ -1122,6 +1122,11 @@ def test_solid_panel_is_not_a_connector(color: tuple[float, ...], orientation: s
         rgb[10:195, 10:210] = color
     labels = diagram.label(diagram.ink_mask(rgb, boxes))
     assert not diagram.link(labels, boxes[0], boxes[1], 20).drawn
+    midpoint = (30, 90, 36, 20) if orientation == "vertical" else (90, 30, 36, 20)
+    x, y, w, h = midpoint
+    rgb[y + 2 : y + h - 2, x + 2 : x + w - 2 : 4] = 1
+    labels = diagram.label(diagram.ink_mask(rgb, [*boxes, midpoint]))
+    assert not diagram.link(labels, boxes[0], boxes[1], 20).drawn
 
     rgb.fill(1)
     (left, top, width, height), (right, bottom, _, _) = boxes

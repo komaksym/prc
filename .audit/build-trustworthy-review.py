@@ -189,6 +189,9 @@ for verified in report["cases"]:
     provenance = json.loads((case / "provenance.json").read_text())
     urls[slug] = github_pr_url(provenance, case / "provenance.json")
     out = Path(json.loads((case / "cli.json").read_text())["out"])
+    if not out.is_absolute():
+        identity = json.loads((case / "render-identity.json").read_text())
+        out = (Path(identity["cwd"]) / out).resolve()
     data = json.loads((out / "map.json").read_text())
     run = json.loads((out / "run.json").read_text())
     info = run["infographic"]

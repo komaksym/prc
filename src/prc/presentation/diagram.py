@@ -88,15 +88,20 @@ def decode_rgb(png: Path) -> npt.NDArray[np.float32] | None:
 
 
 def ink_mask(rgb: npt.NDArray[np.float32], text: list[Box]) -> Ink:
-    """Dark or strongly colored pixels outside text, pooled to 1/SCALE size."""
+    """Dark or strongly colored pixels with OCR regions replaced by their backing."""
     top = rgb.max(axis=2)
     sat = (top - rgb.min(axis=2)) / np.maximum(top, 1e-6)
-    ink = (rgb.mean(axis=2) < DARK) | ((sat > SATURATED) & (top > 0.2))
+    raw = (rgb.mean(axis=2) < DARK) | ((sat > SATURATED) & (top > 0.2))
+    ink = raw.copy()
     for left, upper, width, height in text:
-        ink[
-            max(0, upper - TEXT_PAD) : upper + height + TEXT_PAD,
-            max(0, left - TEXT_PAD) : left + width + TEXT_PAD,
-        ] = False
+        y = slice(max(0, upper - TEXT_PAD), upper + height + TEXT_PAD)
+        x = slice(max(0, left - TEXT_PAD), left + width + TEXT_PAD)
+        patch = raw[y, x]
+        if not patch.size:
+            continue
+        # A solid rim is evidence of a filled backing. Erasing that backing
+        # would cut a hole whose edges can look like two connector crossings.
+        ink[y, x] = patch[0].all() and patch[-1].all() and patch[:, 0].all() and patch[:, -1].all()
     rows, cols = ink.shape[0] // SCALE, ink.shape[1] // SCALE
     pooled = ink[: rows * SCALE, : cols * SCALE].reshape(rows, SCALE, cols, SCALE).any(axis=(1, 3))
     padded = np.pad(pooled, GAP)

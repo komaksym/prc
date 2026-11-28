@@ -71,6 +71,20 @@ def fresh_root(tmp_path: Path) -> Path:
     return make_records(root)
 
 
+def test_hub_resolves_legacy_relative_cli_output_against_renderer_cwd(tmp_path: Path) -> None:
+    root = fresh_root(tmp_path)
+    slug = SLUGS[0]
+    case = root / slug
+    out = Path("output") / (slug + "-out")
+    (case / "cli.json").write_text(json.dumps({"out": str(out)}))
+    (case / "render-identity.json").write_text(json.dumps({"cwd": str(case)}))
+
+    run_builder(root)
+
+    hub = (root / "index.html").read_text()
+    assert f'href="{slug}/{out}/map.html"' in hub
+
+
 def test_hub_separates_purposes_and_retires_same_pr_scoring(tmp_path: Path) -> None:
     root = fresh_root(tmp_path)
     run_builder(root)

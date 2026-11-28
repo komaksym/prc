@@ -4,6 +4,7 @@ Each case replays the command recorded in its render-identity.json. The previous
 output is saved under <acceptance>/before-<tag>/<case>/ after a successful render.
 With --candidates DIR, the recorded --infographic flags are replaced by every
 DIR/<case>/candidate-NN.png, in the order drawn.
+The saved cli.json records an absolute output path for the review hub.
 """
 
 from __future__ import annotations
@@ -72,7 +73,8 @@ def main() -> int:
             if render.returncode != 0:
                 failed.append(f"{case}: explain exited {render.returncode}")
                 continue
-            run = cwd / json.loads(render.stdout)["out"]
+            result = json.loads(render.stdout)
+            run = (cwd / result["out"]).resolve()
             if not run.is_dir():
                 failed.append(f"{case}: explain output directory is missing: {run}")
                 continue
@@ -82,7 +84,8 @@ def main() -> int:
                 if out.exists():
                     shutil.rmtree(out)
                 shutil.move(backup, out)
-        (folder / "cli.json").write_text(render.stdout)
+        result["out"] = str(run)
+        (folder / "cli.json").write_text(json.dumps(result) + "\n")
         heard = subprocess.run([str(args.prc), "listen", str(run)], capture_output=True, text=True)
         (folder / "listen.log").write_text(heard.stdout + heard.stderr)
         if heard.returncode != 0:
@@ -150,7 +153,7 @@ def without_infographics(command: list[str]) -> list[str]:
             skip = False
         elif part == "--infographic":
             skip = True
-        else:
+        elif not part.startswith("--infographic="):
             kept.append(part)
     return kept
 

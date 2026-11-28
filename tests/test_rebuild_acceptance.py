@@ -141,9 +141,79 @@ def test_rebuild_resolves_and_preserves_previous_output(tmp_path: Path, mode: st
         assert (out / "map.json").read_text() == "new"
         updated = json.loads(identity.read_bytes())
         assert updated["out"] == str(out)
+        assert json.loads((case / "cli.json").read_text()) == {"out": str(out)}
         assert updated["prc_binary_sha256"] == hashlib.sha256(binary.read_bytes()).hexdigest()
     else:
         assert result.returncode == 1, result.stderr
         assert (out / "map.json").read_text() == "previous"
         assert identity.read_bytes() == old_identity
         assert (case / "cli.json").read_text() == "previous"
+
+
+def test_rebuild_replaces_both_infographic_flag_forms(tmp_path: Path) -> None:
+    case = tmp_path / "demo"
+    case.mkdir()
+    identity = case / "render-identity.json"
+    identity.write_text(
+        json.dumps(
+            {
+                "cwd": str(case),
+                "out": "output",
+                "command": [
+                    "old-prc",
+                    "explain",
+                    "--infographic=old.png",
+                    "--out",
+                    "output",
+                    "--infographic",
+                    "also-old.png",
+                ],
+            }
+        )
+    )
+    candidates = tmp_path / "candidates"
+    drawn = candidates / case.name
+    drawn.mkdir(parents=True)
+    for name in ("candidate-02.png", "candidate-01.png"):
+        (drawn / name).write_bytes(b"fixture")
+    binary = tmp_path / "prc"
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "if sys.argv[1] == 'explain':\n"
+        "    Path('output').mkdir()\n"
+        "    (Path('output') / 'argv').write_text('\\n'.join(sys.argv[1:]))\n"
+        '    print(\'{"out": "output"}\')\n'
+    )
+    binary.chmod(0o755)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            str(tmp_path),
+            "--prc",
+            str(binary),
+            "--wheel",
+            str(binary),
+            "--commit",
+            "fixture",
+            "--before",
+            "test",
+            "--candidates",
+            str(candidates),
+            case.name,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (case / "output" / "argv").read_text().splitlines() == [
+        "explain",
+        "--out",
+        "output",
+        "--infographic",
+        str(drawn / "candidate-01.png"),
+        "--infographic",
+        str(drawn / "candidate-02.png"),
+    ]

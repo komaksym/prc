@@ -228,6 +228,7 @@ def test_export_requires_closed_and_blinds_condition_but_keeps_keys(make_paired:
     fixture = make_paired(pairs=1)
     kit.prepare_study(fixture.manifest, fixture.study)
     session_state = json.loads((fixture.study / "session.json").read_text())
+    session_state["trials"] = dict(sorted(session_state["trials"].items(), reverse=True))
     for trial in session_state["trials"].values():
         trial["state"] = "submitted"
         trial["started_at"] = 1.0
@@ -248,6 +249,9 @@ def test_export_requires_closed_and_blinds_condition_but_keeps_keys(make_paired:
     assert data["study_digest"] == kit.study_digest(fixture.study)
     assert "condition-blinded" in data["blinding_label"]
     assert data["rubric_evidence_caveat"]
+    assert list(dict.fromkeys(item["trial_id"] for item in data["items"])) == sorted(
+        session_state["trials"]
+    )
 
     assert "github+" not in raw and "lens-ci" not in raw
     assert fixture.data["pairs"][0]["snapshots"][0]["pr_identity"] not in raw

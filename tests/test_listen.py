@@ -79,6 +79,11 @@ def test_error_name_heard_as_other_words_is_lost() -> None:
     assert check_tokens(board, clear)[0].ok
 
 
+def test_inflected_error_name_still_fails_strict_matching() -> None:
+    board = _board("The constant is ErrNotExist.")
+    assert not check_tokens(board, "The constant is error not exists.")[0].ok
+
+
 def test_spelled_numbers_and_spacing_count_as_heard() -> None:
     board = _board("The user gets s2e3.", "A WELCOME10 code, in note.ts.")
     heard = "The user gets S two E three. A welcome ten code, in Note, TS."
@@ -117,6 +122,27 @@ def test_equal_pronunciations_need_distinct_occurrences() -> None:
     board = _board("Call apply_discount and ApplyDiscount.")
     assert sum(c.heard for c in check_tokens(board, "Call apply discount.")) == 1
     assert all(c.ok for c in check_tokens(board, "Apply discount. Apply discount."))
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "foo bar baz qux then foobarbazqux",
+        "foo bar bazqux then foo barbaz qux",
+        "foo barbaz qux then foo bar bazqux",
+    ],
+)
+def test_longer_name_uses_occurrence_without_shorter_overlap(transcript: str) -> None:
+    checks = check_tokens(_board("Call fooBar and fooBarBazQux."), transcript)
+    assert [(check.token, check.heard) for check in checks] == [
+        ("fooBar", 1),
+        ("fooBarBazQux", 1),
+    ]
+
+
+def test_compact_longer_name_leaves_split_shorter_name_available() -> None:
+    checks = check_tokens(_board("Call fooBar and fooBarBaz."), "foo bar baz then foobarbaz")
+    assert all(check.ok for check in checks)
 
 
 def test_missing_recorded_backend_is_a_cli_error(

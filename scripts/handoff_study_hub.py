@@ -145,7 +145,7 @@ def _wait_for_url(url: str, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            status, _ = _http_get(url + "/api/state", timeout=3.0)
+            status, _ = _http_get(url, timeout=3.0)
             if status == 200:
                 return True
         except Exception:
@@ -232,6 +232,13 @@ def main() -> int:
     for name in ("study.json", "session.json"):
         if not (study / name).is_file():
             _die(f"study directory lacks {name}: {study}")
+
+    # Take the baseline before starting or contacting the server. The browser
+    # can sweep an expired trial when it loads the study state.
+    try:
+        before_hash = _session_hash(study)
+    except OSError as err:
+        _refuse(f"cannot read session.json: {err}")
 
     # Reuse one supervised hub process for this study directory.
     pid: int | None = None
@@ -336,23 +343,14 @@ def main() -> int:
     def _check(name: str, passed: bool, detail: str) -> None:
         checks[name] = {"pass": bool(passed), "detail": detail[:500]}
 
-    # Baseline: the exact printed URL answers from the host.
+    _check("study_snapshot", True, f"session.json sha256 {before_hash[:16]}")
+
+    # The HTML route confirms readiness without sweeping trial deadlines.
     try:
-        status, body = _http_get(url + "/api/state", timeout=5.0)
-        _check(
-            "server_answers",
-            status == 200,
-            f"GET /api/state -> {status} {body[:120].decode(errors='replace')}",
-        )
+        status, _ = _http_get(url, timeout=5.0)
+        _check("server_answers", status == 200, f"GET / -> {status}")
     except Exception as err:
         _check("server_answers", False, f"{type(err).__name__}: {err}")
-
-    try:
-        before_hash = _session_hash(study)
-        _check("study_snapshot", True, f"session.json sha256 {before_hash[:16]}")
-    except OSError as err:
-        before_hash = ""
-        _check("study_snapshot", False, f"cannot read session.json: {err}")
 
     # Hold a silent preconnect socket open during the check. This is the exact
     # past failure: a browser-style connection that sends nothing once blocked
@@ -429,7 +427,7 @@ def main() -> int:
         # Require the hub to keep answering while the silent socket stays open.
         try:
             started = time.monotonic()
-            status, body = _http_get(url + "/api/state", timeout=5.0)
+            status, _ = _http_get(url, timeout=5.0)
             elapsed = time.monotonic() - started
             if status == 200 and elapsed < 5.0:
                 _check(

@@ -752,7 +752,8 @@ def _questions_for(study_dir: Path, snapshot_id: str) -> list[dict[str, Any]]:
 
 def _blinded_items(study_dir: Path, session_state: Mapping[str, Any]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for trial_id, entry in session_state["trials"].items():
+    # Opaque trial IDs are generated independently of reading order.
+    for trial_id, entry in sorted(session_state["trials"].items()):
         if entry["state"] == "pending":
             continue
         questions = _questions_for(study_dir, str(entry["snapshot_id"]))

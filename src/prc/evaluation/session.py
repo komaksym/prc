@@ -166,6 +166,7 @@ class StudySession:
             ],
             "answers": trial["answers"],
             "confidence": trial["confidence"],
+            "cross_tool_exposure": trial.get("cross_exposure_draft"),
             "github_url": "https://github.com/"
             + study["snapshots"][trial["snapshot_id"]]["pr_identity"].replace("#", "/pull/")
             + "/files",
@@ -209,7 +210,9 @@ class StudySession:
 
         return self._public_active(trial, 0.0)
 
-    def save_answers(self, answers: object, confidence: object, trial_id: str) -> None:
+    def save_answers(
+        self, answers: object, confidence: object, trial_id: str, *, exposure: object = None
+    ) -> None:
         self._sweep_deadline()
         active_id = self.state.get("active_trial")
         if active_id is None:
@@ -244,6 +247,19 @@ class StudySession:
             for v in confidence.values()
         ):
             raise SessionError("confidence must be between 0 and 100")
+        if exposure is not None:
+            if (
+                not isinstance(exposure, dict)
+                or not isinstance(exposure.get("saw_other_aid"), bool)
+                or not isinstance(exposure.get("note", ""), str)
+            ):
+                raise SessionError(
+                    "exposure draft requires a checkbox value and an optional text note"
+                )
+            trial["cross_exposure_draft"] = {
+                "saw_other_aid": exposure["saw_other_aid"],
+                "note": exposure.get("note", ""),
+            }
         trial["answers"].update(answers)
         for qid, value in confidence.items():
             if value is None:
@@ -277,6 +293,7 @@ class StudySession:
             self.save_answers(report.get("answers", {}), report.get("confidence", {}), active_id)
         trial = self._trial(active_id)
         trial["cross_exposure_submit"] = report.get("cross_tool_exposure")
+        trial.pop("cross_exposure_draft", None)
         trial["state"] = outcome
         trial["ended_at"] = _now()
         self.state["started_at"] = None
@@ -512,6 +529,7 @@ def serve(study_dir: Path, port: int = 0) -> tuple[HTTPServer, str]:
                     payload.get("answers", {}),
                     payload.get("confidence", {}),
                     str(payload.get("trial_id", "")),
+                    exposure=payload.get("cross_tool_exposure"),
                 )
                 self._json(200, s.public_state())
                 return
