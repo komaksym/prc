@@ -174,11 +174,20 @@ def _whisper() -> Engine | None:
         import whisper  # type: ignore
     except ImportError:
         return None
+    checkpoint = "base"
+    if os.environ.get("PRC_WHISPER_OFFLINE") == "1":
+        cache = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
+        path = cache / "whisper" / "base.pt"
+        if not path.is_file():
+            raise ListenError(
+                f"Offline verification needs the local Whisper base checkpoint: {path}"
+            )
+        checkpoint = str(path)
     model: list[Any] = []
 
     def transcribe(wav: Path) -> str:
         if not model:
-            model.append(whisper.load_model("base"))
+            model.append(whisper.load_model(checkpoint))
         return str(model[0].transcribe(str(wav), language="en", fp16=False)["text"])
 
     return Engine("whisper", "base", f"openai-whisper {whisper.__version__}", transcribe)

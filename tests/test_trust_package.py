@@ -124,13 +124,11 @@ def test_d16_verify_offline_mode_has_real_cache_prerequisite() -> None:
     assert '[ -z "$(ls -A "$cache_dir" 2>/dev/null)" ]' in guard
 
 
-def test_voice_extra_carries_spacy_model_url_in_package_metadata() -> None:
+def test_voice_model_url_is_separate_from_publishable_package_metadata() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    (model,) = [
-        req
-        for req in config["project"]["optional-dependencies"]["voice"]
-        if req.startswith("en-core-web-sm")
-    ]
+    voice = config["project"]["optional-dependencies"]["voice"]
+    assert not any(" @ " in req or req.startswith("en-core-web-sm") for req in voice)
+    (model,) = config["dependency-groups"]["voice-model"]
     assert model.startswith("en-core-web-sm @ https://")
     assert "en_core_web_sm-3.8.0-py3-none-any.whl" in model
 

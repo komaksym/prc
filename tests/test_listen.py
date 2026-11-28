@@ -6,6 +6,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,6 +17,34 @@ from prc.explainer.voice import Backend, VoiceError, available
 
 SHOP_BOARD = Path(__file__).resolve().parent / "data" / "boards" / "shop.json"
 SHOP_INFOGRAPHIC = Path(__file__).resolve().parent / "data" / "infographic" / "shop-brief.png"
+
+
+def test_offline_whisper_needs_a_local_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def load_model(name: str) -> SimpleNamespace:
+        calls.append(name)
+        return SimpleNamespace(transcribe=lambda *_args, **_kwargs: {"text": "ok"})
+
+    monkeypatch.setenv("PRC_WHISPER_OFFLINE", "1")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setitem(
+        sys.modules,
+        "whisper",
+        SimpleNamespace(__version__="test", load_model=load_model),
+    )
+    with pytest.raises(ListenError, match="Whisper base checkpoint"):
+        find_engine("whisper")
+    assert not calls
+
+    checkpoint = tmp_path / "whisper" / "base.pt"
+    checkpoint.parent.mkdir()
+    checkpoint.touch()
+    assert find_engine("whisper").transcribe(tmp_path / "audio.wav") == "ok"
+    assert calls == [str(checkpoint)]
+
 
 LIBRARYSYNC_SAY = [
     "Now up next starts after the furthest watched episode.",

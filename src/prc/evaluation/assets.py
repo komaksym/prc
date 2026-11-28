@@ -49,7 +49,7 @@ let state=null,preview=null,current=null,busy=false,saveTimer=null,queue=Promise
 const el=id=>document.getElementById(id);
 async function api(path,body){const r=await fetch('/api/'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');return data;}
 function error(e){el('error').textContent=e.message;el('error').hidden=false;}
-function draft(){const answers={},confidence={};for(const q of state.active.questions){answers[q.qid]=el('answer-'+q.qid).value;const c=el('confidence-'+q.qid).value;if(c!=='')confidence[q.qid]=Number(c);}return {trial_id:state.active.trial_id,answers,confidence};}
+function draft(){const answers={},confidence={};for(const q of state.active.questions){answers[q.qid]=el('answer-'+q.qid).value;const c=el('confidence-'+q.qid).value;confidence[q.qid]=c===''?null:Number(c);}return {trial_id:state.active.trial_id,answers,confidence};}
 function save(){clearTimeout(saveTimer);const data=draft();queue=queue.catch(()=>{}).then(()=>api('answers',data)).then(()=>{el('save').textContent='Saved';el('error').hidden=true;}).catch(e=>{el('save').textContent='Save failed. Keep this page open.';error(e);});return queue;}
 function changed(){el('save').textContent='Saving…';clearTimeout(saveTimer);saveTimer=setTimeout(save,350);}
 function buildQuestions(a){el('questions').replaceChildren();a.questions.forEach((q,i)=>{const box=document.createElement('div');box.className='question';const label=document.createElement('label');label.htmlFor='answer-'+q.qid;label.textContent='Question '+(i+1);box.append(label);const prompt=document.createElement('p');prompt.textContent=q.prompt;box.append(prompt);let input;

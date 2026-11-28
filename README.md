@@ -236,14 +236,12 @@ Choose `--voice none` explicitly for silent output and estimated timing without 
 `--voice say` uses `/usr/bin/say` on macOS and ffmpeg for audio conversion.
 
 Kokoro needs the optional `voice` extra and Python 3.12 with this package's Python requirement.
-Installing that extra brings PyTorch and spaCy, including the `en_core_web_sm` model package.
+Installing that extra brings PyTorch and spaCy. Install the separate `en_core_web_sm` model before using Kokoro.
 The availability check requires that model before it selects Kokoro.
 First use downloads the Kokoro weights (`hexgrad/Kokoro-82M`) from Hugging Face.
 Review those downloads before choosing voice installation.
-Install the extra with uv from the lock or with pip from the built wheel.
-Both install the pinned spaCy model from its GitHub release.
-To keep the video extra when installing voice, use `uv sync --extra video --extra voice`.
-If the model is still missing, install it with `.venv/bin/python -m spacy download en_core_web_sm`.
+From a checkout, use `uv sync --extra video --extra voice --group voice-model`.
+From the built wheel, install the `voice` extra and run `python -m spacy download en_core_web_sm` in the same environment.
 First synthesis can still download Kokoro weights. Installed packages do not prove the weight cache is complete.
 Kokoro also needs the eSpeak phonemizer runtime. The backend currently defaults to Homebrew paths on macOS.
 Set `ESPEAK_DATA_PATH` and `PHONEMIZER_ESPEAK_LIBRARY` for a different installation.

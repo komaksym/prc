@@ -18,6 +18,7 @@ if [ "$#" -ne 0 ]; then
 fi
 
 if [ -n "$UV_OFFLINE" ]; then
+  export PRC_WHISPER_OFFLINE=1
   cache_dir="$(uv cache dir 2>/dev/null || true)"
   if [ -z "$cache_dir" ] || [ ! -d "$cache_dir" ] || [ -z "$(ls -A "$cache_dir" 2>/dev/null)" ]; then
     echo "verify-release.sh --offline needs a warm uv cache (empty or missing: ${cache_dir:-unknown}); run without --offline once to populate it from uv.lock." >&2
@@ -53,7 +54,7 @@ for name in ['eval/runs/2026-10-06-full', 'docs/media']:
 PY
 printf '%s\n' "$checkout" > "$proof/checkout.txt"
 cd "$checkout"
-uv sync --frozen --extra voice $UV_OFFLINE > "$proof/sync.log" 2>&1
+uv sync --frozen --extra voice --group voice-model $UV_OFFLINE > "$proof/sync.log" 2>&1
 uv run $UV_OFFLINE ruff check . > "$proof/lint.log" 2>&1
 uv run $UV_OFFLINE ruff format --check . > "$proof/format.log" 2>&1
 uv run $UV_OFFLINE mypy > "$proof/typecheck.log" 2>&1
@@ -101,7 +102,7 @@ export PLAYWRIGHT_BROWSERS_PATH
 cp -R artifacts/e2e "$proof/e2e"
 printf 'Verified isolated release copy at %s\n' "$checkout"
 uv venv --python "$checkout/.venv/bin/python" "$proof/wheel-env" > "$proof/wheel-env.log" 2>&1
-uv export --frozen --no-dev --extra video --extra voice --no-hashes --no-emit-project $UV_OFFLINE --output-file "$proof/dist/wheel-requirements.txt" > "$proof/wheel-export.log" 2>&1
+uv export --frozen --no-dev --extra video --extra voice --group voice-model --no-hashes --no-emit-project $UV_OFFLINE --output-file "$proof/dist/wheel-requirements.txt" > "$proof/wheel-export.log" 2>&1
 uv pip install $UV_OFFLINE --python "$proof/wheel-env/bin/python" --requirement "$proof/dist/wheel-requirements.txt" "$proof/dist/prc-0.1.0-py3-none-any.whl[video,voice]" > "$proof/wheel-install.log" 2>&1
 if [ "$WITH_WHISPER" = 1 ]; then
   uv pip install $UV_OFFLINE --python "$proof/wheel-env/bin/python" "$WHISPER_REQUIREMENT" > "$proof/wheel-whisper-install.log" 2>&1

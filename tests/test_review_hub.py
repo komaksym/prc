@@ -266,6 +266,7 @@ def test_hub_shows_failed_gates_and_available_card_fallbacks(tmp_path: Path) -> 
     run_builder(root)
     hub = (root / "index.html").read_text()
     assert hub.count("No infographic passed the gate (failed).") == 3
+    assert "It is the fallback when no infographic passes." not in hub
     assert hub.count("Recorded recognizer and control verdict: failed.") == 3
     assert "infographic.png" not in hub
     assert hub.count("card.png") == 2

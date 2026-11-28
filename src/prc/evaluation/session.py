@@ -234,15 +234,22 @@ class StudySession:
             ):
                 raise SessionError("answer must be text or a listed option")
         if any(
-            isinstance(v, bool)
-            or not isinstance(v, (int, float))
-            or not math.isfinite(v)
-            or not 0 <= v <= 100
+            v is not None
+            and (
+                isinstance(v, bool)
+                or not isinstance(v, (int, float))
+                or not math.isfinite(v)
+                or not 0 <= v <= 100
+            )
             for v in confidence.values()
         ):
             raise SessionError("confidence must be between 0 and 100")
         trial["answers"].update(answers)
-        trial["confidence"].update(confidence)
+        for qid, value in confidence.items():
+            if value is None:
+                trial["confidence"].pop(qid, None)
+            else:
+                trial["confidence"][qid] = value
         self.persist()
 
     def _questions(self, trial: dict[str, Any]) -> list[dict[str, Any]]:

@@ -232,7 +232,7 @@ for verified in report["cases"]:
     if card_png:
         visuals += (
             f'<figure><img src="{rel("card.png")}" alt="PR card computed from the code">'
-            "<figcaption>PR card, computed from the code. It is the fallback when no infographic passes.</figcaption></figure>"
+            "<figcaption>Separate PR card preview, computed from the code.</figcaption></figure>"
         )
     limits = (
         f"Symbol and call analysis is incomplete for {count(len(facts['limits']), 'file', 'files')}: "

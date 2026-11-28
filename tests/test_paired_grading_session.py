@@ -48,6 +48,22 @@ def close_with_answers(url: str) -> None:
     assert post(url, "/api/close", {})[0] == 200
 
 
+def test_null_confidence_clears_only_matching_question(
+    grading_server: tuple[str, Path],
+) -> None:
+    url, _ = grading_server
+    assert start(url)[0] == 200
+    assert post(url, "/api/answers", {"confidence": {"q1": 80, "q2": 75}})[0] == 200
+    assert post(url, "/api/answers", {"confidence": {"q2": None}})[0] == 200
+    assert state(url)["active"]["confidence"] == {"q1": 80}
+    assert post(url, "/api/submit", {"cross_tool_exposure": {"saw_other_aid": False}})[0] == 200
+    assert post(url, "/api/close", {})[0] == 200
+    status, payload = get(url, "/api/grading")
+    assert status == 200
+    grading = json.loads(payload)
+    assert any(item["qid"] == "q2" and item["confidence"] is None for item in grading["items"])
+
+
 def scores_for(sheet: dict[str, Any]) -> dict[str, Any]:
     scores: dict[str, dict[str, float]] = {}
     for item in sheet["items"]:
