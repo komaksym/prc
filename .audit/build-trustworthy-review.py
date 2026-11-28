@@ -21,9 +21,13 @@ def count(n: int, one: str, many: str) -> str:
 
 def github_pr_url(provenance: dict, path: Path) -> str:
     url = provenance.get("url")
-    if not isinstance(url, str) or not re.fullmatch(
-        r"https://github\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*", url
-    ) or url.split("/")[4] in {".", ".."}:
+    if (
+        not isinstance(url, str)
+        or not re.fullmatch(
+            r"https://github\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*", url
+        )
+        or url.split("/")[4] in {".", ".."}
+    ):
         raise SystemExit(f"{path}: expected an HTTPS GitHub pull request URL")
     return url
 
