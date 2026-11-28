@@ -305,8 +305,9 @@ def _validate_manifest(
         ),
         "evaluator versions must be recorded",
     )
-    familiar = list(raw.get("familiar_pr_ids") or [])
-    _require(isinstance(familiar, list), "familiar_pr_ids must be a list")
+    familiar = raw.get("familiar_pr_ids")
+    if not isinstance(familiar, list):
+        raise KitError("familiar_pr_ids must be a list")
 
     pairs_raw = raw["pairs"]
     _require(isinstance(pairs_raw, list) and len(pairs_raw) > 0, "manifest needs at least one pair")
@@ -315,7 +316,8 @@ def _validate_manifest(
     pairs: list[Pair] = []
     snapshots: dict[str, dict[str, Any]] = {}
     identities: set[str] = set()
-    forbidden = EXPOSED_PR_IDS | set(str(fid) for fid in familiar)
+    forbidden = {identity.lower() for identity in EXPOSED_PR_IDS}
+    forbidden.update(str(identity).lower() for identity in familiar)
     seen_pair_ids: set[int] = set()
 
     for pair_raw in pairs_raw:
@@ -337,13 +339,14 @@ def _validate_manifest(
             _require(sid not in snapshots, f"duplicate snapshot_id {sid}")
             identity = _require_str(snap["pr_identity"], "pr_identity must be recorded")
             _require(bool(_PR_IDENTITY.match(identity)), "pr_identity must be owner/repo#N")
+            normalized = identity.lower()
             _require(
-                identity not in identities,
+                normalized not in identities,
                 f"duplicate pr identity {identity} even at a different head",
             )
-            identities.add(identity)
+            identities.add(normalized)
             _require(
-                identity not in forbidden,
+                normalized not in forbidden,
                 f"exposed or familiar PR {identity} cannot enter the roster",
             )
             base = _require_sha40(snap["base_sha"], "base_sha must be 40-hex")
@@ -807,8 +810,10 @@ def apply_scores(study_dir: Path, scores_path: Path, out_path: Path) -> dict[str
     session_state = json.loads((study_dir / "session.json").read_text())
     _require(session_state.get("closed") is True, "grading requires a closed study")
     scores_raw = json.loads(scores_path.read_text())
+    _require(isinstance(scores_raw, dict), "scores document must be an object")
     _require(scores_raw.get("study_digest") == study.sealed.digest, "scores study_digest drift")
-    scores = scores_raw["scores"]
+    scores = scores_raw.get("scores")
+    _require(isinstance(scores, dict), "scores must be an object")
 
     scored_trials = {
         trial_id: entry
@@ -821,6 +826,7 @@ def apply_scores(study_dir: Path, scores_path: Path, out_path: Path) -> dict[str
         questions = _questions_for(study_dir, str(entry["snapshot_id"]))
         qids = [str(q["qid"]) for q in questions]
         awarded = scores[trial_id]
+        _require(isinstance(awarded, dict), f"scores for trial {trial_id} must be an object")
         _require(set(awarded) == set(qids), f"trial {trial_id} must be scored on exactly its qids")
         for question in questions:
             qid = str(question["qid"])

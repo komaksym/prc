@@ -112,7 +112,7 @@ Append one entry per stage or session. Newest at the bottom. Label every number 
 
 ## 2026-10-08. Public release readiness
 
-- Assessed whether prc is ready to release as a useful pull request visualizer. The report is `docs/launch/READINESS-2026-10-08.md`. The decision trail is `.audit/readiness-2026-10-08.tsv`.
+- Assessed whether prc is ready to release as a useful pull request visualizer. The [readiness report](../launch/READINESS-2026-10-08.md) records the decisions, rationale and retained evidence.
 - Verdict is not ready (inferred from measured checks). A fresh public clone at `eeaba4b` installs on one Mac and fetches six unseen live pull requests. Output accuracy, usefulness evidence, the fresh-clone test suite, and license and distribution fail.
 - Two fresh agents with only the installed instructions finished the board workflow, and each logged many instruction problems. Two defects reproduced. `board check` passes a blank diff row that `explain` rejects, and `layout_warnings` misses a note over code.
 - Added `scripts/probe-public.sh`. It reruns the clone, install, offline example and boardless explain path. It starts with an empty uv cache, records the environment, and exits 1 if a step fails.
@@ -152,9 +152,9 @@ Vercel agent-browser checked 35 local review links, three playing videos and map
 Proof is in `acceptance/hub-browser-b880513`. The headless session is closed.
 
 Independent model reviews used GPT, Muse and GLM. Reproduced defects were corrected before final verification.
-The final GPT recheck found no new regression. Review reports are in `.audit/trust-*-review*.md`.
+The historical log records that the final GPT recheck found no new regression. Its standalone review reports are unavailable in this checkout.
 DeepSeek checked the final decision trail against the transcript and durable proof. It found no high or medium issues.
-Minor evidence gaps are corrected or disclosed in `.audit/trust-milestone-trail-final-review.md`.
+The historical recheck recorded corrections and disclosures for minor evidence gaps.
 The user is the only human reviewer. The worksheet retains three pending decisions.
 External project tests and human narration listening remain unverified. Kokoro is not installed.
 No push or new PR is approved. License, package-name and publication decisions remain separate.
@@ -190,7 +190,7 @@ Tests for D18 to D24 landed at cadf6f9 before fixes at 548d8ab. All 15 final reg
 Independent GLM correctness review found no remaining defect in that delta.
 The final comment review requested two narrative removals; both are complete without changing executable test logic.
 The focused test, full ruff checks, mypy and git diff checks pass after those removals.
-Reports are `.audit/trust-final-inspection-review.md`, `.audit/trust-inspection-comments-review.md` and `.audit/trust-final-inspection-closure.md`.
+The [milestone record](../launch/TRUSTWORTHY-PR-EXPLANATIONS.md) summarizes the historical inspection. The standalone review reports are unavailable in this checkout.
 
 Next step. The user reviews the three cases and completes `acceptance.md` in the final acceptance directory.
 
@@ -206,7 +206,7 @@ All three human decisions remain pending. Retained raw diffs are optional verifi
 Read-only `gh api` checks confirm all three GitHub base/head pairs, file counts and line totals match the captured cases.
 The browser check initially lacked the baseline and grading instructions. Both appear after the update.
 Background Vercel agent-browser screenshots confirm readable instructions. All 35 local and three GitHub destinations are preserved.
-Proof is `.audit/github-review-baseline.json` and `artifacts/trustworthiness/2026-10-09/github-baseline/{before,after}.png`.
+The historical baseline JSON and screenshots are unavailable in this checkout. The claims above describe the recorded run.
 Product source and rendered outputs remain unchanged. The frozen agent evaluation keeps its existing protocol.
 
 Next step. The user reviews the three PRs on GitHub and records the extra help from PRC in the worksheet.

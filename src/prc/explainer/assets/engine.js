@@ -545,7 +545,6 @@
       const N = { R, el, x: clamped ? 120 : want, t: c.t, until: c.until != null ? c.until : Infinity, tone, below: clamped, stack };
       if (clamped) {
         R.drop = (R.drop || 0) + 56;
-        R.h += 56;
         el.dataset.moved = '1';
       }
       R.notes.push(N);
@@ -563,7 +562,7 @@
         R.el.style.height = R.h * k + 'px';
         // Removed rows stay on screen: their text dims to 0.85 and the row tints red. No strike, no close.
         R.el.style.opacity = enter * clamp(k * 2 - 1) * (R.r.op === '-' ? lerp(1, 0.85, prog(t, R.t0, 0.3)) : 1);
-        y += R.h * k;
+        y += (R.h + (R.drop || 0)) * k;
         if (!R.ct) return;
         if (!R.chg) R.chg = [...R.el.querySelectorAll('.mt.chg')];
         let bg = 0, color = C.green;
@@ -591,10 +590,11 @@
       notes.forEach(N => {
         const o = Math.min(prog(t, N.t, 0.3), 1 - prog(t, N.until, 0.3)) * clamp(N.R.hk * 2 - 1);
         N.el.style.left = N.x + 'px';
-        N.el.style.opacity = o;
+        // A moved note fits once its row has opened and reserved the full space.
+        N.el.style.opacity = N.below && N.R.hk < 1 ? 0 : o;
         if (N.below) {
           N.el.style.transform = 'none';
-          N.el.style.top = (N.R.y + (N.R.h - (N.R.drop || 0)) * N.R.hk + 8 + N.stack * 56) + 'px';
+          N.el.style.top = (N.R.y + N.R.h * N.R.hk + 8 + N.stack * 56) + 'px';
         } else {
           N.el.style.top = N.R.y + N.R.h * N.R.hk - RH / 2 + 'px';
         }

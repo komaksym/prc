@@ -20,7 +20,7 @@ def make_records(root: Path) -> Path:
         (case / "provenance.json").write_text(
             json.dumps(
                 {
-                    "url": "https://github.com/example/" + slug,
+                    "url": f"https://github.com/example/{slug}/pull/{idx + 1}",
                     "base_sha": "b" * 40,
                     "head_sha": "f" * 40,
                 }
@@ -162,7 +162,7 @@ def old_seed_text() -> str:
         "",
         "Listening check: passed. Both recognizers heard every code name. Record tone problems you hear.",
         "",
-        "GitHub baseline: https://github.com/example/librarysync-98",
+        "GitHub baseline: https://github.com/example/librarysync-98/pull/1",
         "",
         "Does the explanation make the episode ordering change clear?",
         "",
@@ -212,7 +212,7 @@ def test_existing_notes_survive_regeneration_without_old_scoring(tmp_path: Path)
     assert "Legacy acceptance note" in sheet
     assert "Listening check: passed." in sheet
     assert "Does the explanation make the episode ordering change clear?" in sheet
-    assert "GitHub PR: https://github.com/example/librarysync-98" in sheet
+    assert "GitHub PR: https://github.com/example/librarysync-98/pull/1" in sheet
     for bad in (
         "Usefulness scores (1 to 5)",
         "Extra help from PRC:",
@@ -234,3 +234,58 @@ def test_existing_notes_survive_regeneration_without_old_scoring(tmp_path: Path)
     assert "found a wrong count in the card." in again
     assert "my baseline note stays." in again
     assert again == sheet
+
+
+def test_hub_shows_failed_gates_and_available_card_fallbacks(tmp_path: Path) -> None:
+    root = fresh_root(tmp_path)
+    for index, slug in enumerate(SLUGS):
+        case = root / slug
+        out = Path(json.loads((case / "cli.json").read_text())["out"])
+        (out / "run.json").write_text(
+            json.dumps(
+                {
+                    "voice": "kokoro",
+                    "infographic": {"status": "failed", "attempts": [{"verdict": "fail"}]},
+                }
+            )
+        )
+        if index < 2:
+            (out / "card.html").touch()
+        if index == 0:
+            (out / "card.png").touch()
+        (out / "listening.json").write_text(
+            json.dumps(
+                {
+                    "passed": False,
+                    "calibration": {"passed": True},
+                    "engine": {"name": "fixture", "model": "test", "version": "1"},
+                }
+            )
+        )
+
+    run_builder(root)
+    hub = (root / "index.html").read_text()
+    assert hub.count("No infographic passed the gate (failed).") == 3
+    assert hub.count("Recorded recognizer and control verdict: failed.") == 3
+    assert "infographic.png" not in hub
+    assert hub.count("card.png") == 2
+    assert "em-5756/output/em-5756-out/card.html" in hub
+    assert "swarm-116/output/swarm-116-out/card." not in hub
+
+
+def test_builder_rejects_non_github_pr_url(tmp_path: Path) -> None:
+    root = fresh_root(tmp_path)
+    provenance = root / SLUGS[0] / "provenance.json"
+    data = json.loads(provenance.read_text())
+    for url in (
+        "http://github.com/example/project/pull/1",
+        "https://example.org/example/project/pull/1",
+        "https://github.com/example/project/issues/1",
+    ):
+        provenance.write_text(json.dumps(dict(data, url=url)))
+        done = subprocess.run(
+            [sys.executable, str(BUILDER), str(root)], capture_output=True, text=True
+        )
+        assert done.returncode != 0
+        assert "expected an HTTPS GitHub pull request URL" in done.stderr
+        assert not (root / "index.html").exists()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -97,8 +98,10 @@ def test_d14_codex_body_has_no_frontmatter() -> None:
 
 def test_d16_verify_defaults_online_without_warm_cache() -> None:
     script = (ROOT / "scripts/verify-release.sh").read_text()
-    has_mode = ('"$@"' in script) or ("OFFLINE" in script)
-    assert has_mode, "verify-release.sh has no explicit offline-mode handling"
+    assignments = [
+        line.strip() for line in script.splitlines() if line.strip().startswith("UV_OFFLINE=")
+    ]
+    assert assignments[0] == 'UV_OFFLINE=""', "verify-release.sh must default online"
     bad = []
     for ln in script.splitlines():
         s = ln.strip()
@@ -108,10 +111,28 @@ def test_d16_verify_defaults_online_without_warm_cache() -> None:
 
 
 def test_d16_verify_offline_mode_has_real_cache_prerequisite() -> None:
-    script = (ROOT / "scripts/verify-release.sh").read_text().lower()
-    assert "offline" in script, "no explicit offline mode"
-    assert "warm" in script or "cache" in script, "no cache prerequisite mentioned"
-    assert "uv cache" in script or "cache dir" in script, "offline mode must check a real uv cache"
+    script = (ROOT / "scripts/verify-release.sh").read_text()
+    guard = next(
+        (
+            line.strip()
+            for line in script.splitlines()
+            if line.strip().startswith('if [ -z "$cache_dir" ]')
+        ),
+        "",
+    )
+    assert '[ ! -d "$cache_dir" ]' in guard
+    assert '[ -z "$(ls -A "$cache_dir" 2>/dev/null)" ]' in guard
+
+
+def test_voice_extra_carries_spacy_model_url_in_package_metadata() -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    (model,) = [
+        req
+        for req in config["project"]["optional-dependencies"]["voice"]
+        if req.startswith("en-core-web-sm")
+    ]
+    assert model.startswith("en-core-web-sm @ https://")
+    assert "en_core_web_sm-3.8.0-py3-none-any.whl" in model
 
 
 def test_d16_verify_uses_cached_chromium_without_downloads() -> None:

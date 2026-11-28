@@ -6,10 +6,11 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from prc import facts
-from prc.presentation import card
+from prc.presentation import card, diagram
 from prc.presentation import infographic as gate
 from prc.presentation.comment import render_comment
 
@@ -394,6 +395,7 @@ def blank_png(path: Path) -> Path:
     return path
 
 
+@pytest.mark.skipif(not gate.tesseract_version(), reason="Tesseract is unavailable")
 def test_gate_unreadable(tmp_path: Path) -> None:
     decision = gate.gate(blank_png(tmp_path / "blank.png"), tiny_brief())
     assert decision.verdict == "unreadable"
@@ -670,7 +672,8 @@ def test_doctor_does_not_call_a_broken_tesseract_available(monkeypatch: pytest.M
 
     monkeypatch.setattr(gate, "tesseract_version", lambda: "")
     assert "unavailable" in doctor._tesseract()
-    assert " ok" not in doctor._tesseract()
+    assert "`prc explain` exits 2" in doctor._tesseract()
+    assert "publishes no infographic" in doctor._tesseract()
 
 
 CASES = ROOT / "tests" / "data" / "trustworthiness"
@@ -794,6 +797,25 @@ def test_before_after_requires_a_function_docstring_and_removes_its_quotes() -> 
     sources = {
         path: "\n" * 9 + 'def apply_discount():\n    """new docs."""',
         "base:" + path: "\n" * 9 + 'def apply_discount():\n    """old docs."""',
+    }
+    assert gate._before_after(m, sources) == []
+
+
+def test_before_after_ignores_empty_docstrings() -> None:
+    m = sample_map()
+    file = m["files"][0]
+    file["hunks"] = [
+        {
+            "lines": [
+                {"old": 2, "new": None, "text": '    """Old docs."""'},
+                {"old": None, "new": 2, "text": '    """"""'},
+            ]
+        }
+    ]
+    path = file["path"]
+    sources = {
+        path: 'def apply_discount():\n    """"""\n',
+        "base:" + path: 'def apply_discount():\n    """Old docs."""\n',
     }
     assert gate._before_after(m, sources) == []
 
@@ -1074,13 +1096,41 @@ def test_gate_accounts_for_extra_occurrences_of_allowed_words(actual: str) -> No
     assert decision.verdict != "pass"
 
 
-def test_gate_cannot_publish_a_relation_free_text_card(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(("text", "verdict"), [("2 files", "pass"), ("9 files", "invented")])
+def test_gate_checks_grounded_text_when_there_are_no_relations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str, verdict: str
 ) -> None:
     brief = gate.InfographicBrief("t", (gate.BriefLine("chip", "2 files"),))
     monkeypatch.setattr(gate, "tesseract_version", lambda: "test")
-    monkeypatch.setattr(gate, "_read_mode", lambda *args: read("2 files", "test").words)
-    assert gate.gate(tmp_path / "card.png", brief).verdict == "flat"
+    monkeypatch.setattr(gate, "_read_mode", lambda *args: read(text, "test").words)
+    decision = gate.gate(tmp_path / "card.png", brief)
+    assert decision.verdict == verdict
+    if verdict == "pass":
+        assert decision.detail["relations"] == []
+
+
+@pytest.mark.parametrize("color", [(0.1, 0.1, 0.1), (0.25, 0.69, 0.95)])
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical", "narrow horizontal"])
+def test_solid_panel_is_not_a_connector(color: tuple[float, ...], orientation: str) -> None:
+    boxes = [(30, 30, 36, 20), (150, 30, 36, 20)]
+    if orientation == "vertical":
+        boxes[1] = (30, 150, 36, 20)
+    rgb = np.ones((210, 220, 3), dtype=np.float32)
+    if orientation == "narrow horizontal":
+        rgb[28:52, 10:210] = color
+    else:
+        rgb[10:195, 10:210] = color
+    labels = diagram.label(diagram.ink_mask(rgb, boxes))
+    assert not diagram.link(labels, boxes[0], boxes[1], 20).drawn
+
+    rgb.fill(1)
+    (left, top, width, height), (right, bottom, _, _) = boxes
+    if orientation == "vertical":
+        rgb[top + height : bottom, left + 17 : left + 20] = color
+    else:
+        rgb[top + 9 : top + 12, left + width : right] = color
+    labels = diagram.label(diagram.ink_mask(rgb, boxes))
+    assert diagram.link(labels, boxes[0], boxes[1], 20).drawn
 
 
 def test_go_mapping_rejects_multiple_assignment_expressions() -> None:

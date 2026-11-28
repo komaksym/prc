@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from playwright.sync_api import sync_playwright
 
 from map_sample import shop_map
 from pngcheck import luminance, variance
@@ -98,8 +97,9 @@ def test_encode_reports_ffmpeg_failure(tmp_path: Path) -> None:
 
 @pytest.fixture(scope="module")
 def chromium() -> Iterator[None]:
-    with sync_playwright() as driver:
-        driver.chromium.launch().close()
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as driver:
+        driver.chromium.launch(headless=True).close()
 
     yield
 
@@ -134,10 +134,11 @@ def test_cli_writes_video_and_card(chromium: None) -> None:
 
 
 def test_map_video_seeks_record(tmp_path: Path) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
     html = tmp_path / "map.html"
     html.write_text(render_map(shop_map()))
-    with sync_playwright() as driver:
-        browser = driver.chromium.launch()
+    with playwright.sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True)
         try:
             page = map_video._open(browser, html, map_video.VIDEO_VIEWPORT, 1)
             problems: list[str] = []

@@ -36,7 +36,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RECORD_DIR = ROOT / "artifacts" / "handoff"
 DEFAULT_PIDFILE = DEFAULT_RECORD_DIR / "study-hub.pid"
-DEFAULT_BROWSER_CACHE = Path("/Users/koval/dev/prc/artifacts/release/browser-cache")
+DEFAULT_BROWSER_CACHE = ROOT / "artifacts" / "release" / "browser-cache"
 FORBIDDEN_SUBSTR = "paired-study/private"
 PREPARE_LABEL = "Prepare next reading"
 
@@ -59,14 +59,47 @@ def _pick_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _is_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+def _process_start(pid: int, command: str) -> str | None:
+    if pid <= 1:
+        return None
+    result = subprocess.run(
+        ["ps", "-ww", "-p", str(pid), "-o", "stat=", "-o", "lstart=", "-o", "command="],
+        capture_output=True,
+        text=True,
+    )
+    fields = result.stdout.strip().split(maxsplit=6)
+    if result.returncode or len(fields) != 7 or fields[0].startswith("Z"):
+        return None
+    return " ".join(fields[1:6]) if fields[6] == command else None
+
+
+def _recorded_process_start(data: dict[str, Any]) -> str | None:
+    pid, port = data.get("pid"), data.get("port")
+    study = data.get("study")
+    executable = data.get("executable", sys.executable)
+    if (
+        type(pid) is not int
+        or type(port) is not int
+        or not 0 < port <= 65535
+        or not isinstance(study, str)
+        or not isinstance(executable, str)
+    ):
+        return None
+    command = f"{executable} -m prc.cli eval-session {study} --port {port}"
+    return _process_start(pid, command)
+
+
+def _matches_process(data: dict[str, Any]) -> bool:
+    started = data.get("started")
+    return isinstance(started, str) and _recorded_process_start(data) == started
+
+
+def _discard_unverified_pidfile(pidfile: Path, data: dict[str, Any]) -> None:
+    if "started" not in data and _recorded_process_start(data) is not None:
+        _die(
+            f"legacy pidfile {pidfile} lacks a start time; stop its hub from the original supervisor"
+        )
+    pidfile.unlink(missing_ok=True)
 
 
 def _read_pidfile(path: Path) -> dict[str, Any] | None:
@@ -126,30 +159,32 @@ def _session_hash(study: Path) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _stop_pidfile(pidfile: Path) -> int:
+def _stop_pidfile(pidfile: Path, *, quiet: bool = False) -> int:
     data = _read_pidfile(pidfile)
     if not data:
         print(f"no supervised hub at {pidfile}", flush=True)
         return 0
-    pid = int(data["pid"])
-    if not _is_alive(pid):
-        pidfile.unlink(missing_ok=True)
-        print(f"hub pid {pid} already exited; cleared {pidfile}", flush=True)
+    pid = data["pid"]
+    if not _matches_process(data):
+        _discard_unverified_pidfile(pidfile, data)
+        if not quiet:
+            print(f"hub pid {pid} could not be verified; cleared {pidfile}", flush=True)
         return 0
     try:
         os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
     except OSError as err:
         _die(f"cannot signal pid {pid}: {err}")
     for _ in range(20):
-        if not _is_alive(pid):
+        if not _matches_process(data):
             break
         time.sleep(0.25)
     else:
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGKILL)
-        time.sleep(0.5)
+        _die(f"supervised hub pid {pid} did not stop; retained {pidfile}")
     pidfile.unlink(missing_ok=True)
-    print(f"stopped supervised hub pid {pid}; cleared {pidfile}", flush=True)
+    if not quiet:
+        print(f"stopped supervised hub pid {pid}; cleared {pidfile}", flush=True)
     return 0
 
 
@@ -204,18 +239,15 @@ def main() -> int:
     url: str | None = None
     log_path: Path | None = None
     stored = _read_pidfile(pidfile)
-    if stored is not None:
-        try:
-            old_pid = int(stored["pid"])
-        except (KeyError, ValueError, TypeError):
-            old_pid = -1
+    if stored is not None and _matches_process(stored):
+        old_pid = stored["pid"]
         old_study = stored.get("study")
-        old_url = stored.get("url")
-        old_port = stored.get("port")
-        if old_pid > 0 and _is_alive(old_pid) and old_study == str(study) and old_url:
-            if _wait_for_url(str(old_url), timeout=5.0):
-                pid, url = old_pid, str(old_url)
-                port = int(old_port or 0)
+        old_port = stored["port"]
+        old_url = f"http://127.0.0.1:{old_port}"
+        if old_study == str(study):
+            if _wait_for_url(old_url, timeout=5.0) and _matches_process(stored):
+                pid, url = old_pid, old_url
+                port = old_port
                 log_text = stored.get("log")
                 log_path = Path(log_text) if log_text else record_dir / f"server-{port}.log"
                 print(f"reusing supervised hub pid {pid} at {url}", file=sys.stderr, flush=True)
@@ -225,14 +257,14 @@ def main() -> int:
                     file=sys.stderr,
                     flush=True,
                 )
-                pidfile.unlink(missing_ok=True)
-        elif old_pid > 0 and _is_alive(old_pid) and old_study != str(study):
+                _stop_pidfile(pidfile, quiet=True)
+        else:
             _die(
                 f"pidfile {pidfile} already supervises pid {old_pid} for {old_study}; "
                 f"refusing to replace it for {study} (use --stop or another --pidfile)"
             )
-        else:
-            pidfile.unlink(missing_ok=True)
+    elif stored is not None:
+        _discard_unverified_pidfile(pidfile, stored)
 
     if url is None:
         if port == 0:
@@ -265,9 +297,22 @@ def main() -> int:
                 env=env,
             )
         pid = int(proc.pid)
+        started = _process_start(pid, " ".join(cmd))
+        if started is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+            _refuse(f"cannot record supervised hub identity for pid {pid}")
         _write_pidfile(
             pidfile,
-            {"pid": pid, "port": port, "url": url, "study": str(study), "log": str(log_path)},
+            {
+                "pid": pid,
+                "port": port,
+                "url": url,
+                "study": str(study),
+                "log": str(log_path),
+                "executable": sys.executable,
+                "started": started,
+            },
         )
         print(
             f"started supervised hub pid {pid} at {url} (log {log_path})",
@@ -276,7 +321,8 @@ def main() -> int:
         )
         if not _wait_for_url(url, timeout=float(args.timeout)):
             with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGTERM)
+                proc.terminate()
+            proc.wait(timeout=5)
             pidfile.unlink(missing_ok=True)
             tail = ""
             with contextlib.suppress(OSError):
@@ -342,9 +388,9 @@ def main() -> int:
         screenshot_path = record_dir / f"handoff-{stamp}.png"
         with sync_playwright() as driver:
             try:
-                browser = driver.chromium.launch()
+                browser = driver.chromium.launch(headless=True)
             except Exception:
-                browser = driver.chromium.launch(args=["--no-sandbox"])
+                browser = driver.chromium.launch(headless=True, args=["--no-sandbox"])
             try:
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
                 page.on("pageerror", lambda err: page_errors.append(str(err)))

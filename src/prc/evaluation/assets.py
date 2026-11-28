@@ -74,7 +74,9 @@ el('prepare').onclick=()=>action(async()=>{preview=await api('preview');el('prev
 el('start').onclick=()=>{if(!confirm('Start the 20-minute timed reading now? This uses one of the six readings and the timer cannot be paused.'))return;action(async()=>{await api('start',{trial_id:preview.trial_id,familiarity:{seen_before:el('familiar').checked,note:el('priornote').value},cross_tool_exposure:{saw_other_aid:el('prioraid').checked}});preview=null;});};
 el('back').onclick=()=>{preview=null;render();};
 async function finish(kind){await action(async()=>{clearTimeout(saveTimer);await queue;const data=draft();data.cross_tool_exposure={saw_other_aid:el('otheraid').checked,note:el('note').value};await api(kind,data);});}
-el('answers').onsubmit=e=>{e.preventDefault();finish('submit');};el('abort').onclick=()=>finish('abort');el('close').onclick=()=>action(()=>api('close',{}));el('close-early').onclick=()=>{if(!confirm('Close the study now? Readings that are not saved stay unknown, and answers freeze.'))return;action(()=>api('close',{}));};
+el('answers').onsubmit=e=>{e.preventDefault();finish('submit');};
+el('abort').onclick=()=>{if(confirm('Abort this reading? It will end the timer and keep your saved answers.'))finish('abort');};
+el('close').onclick=()=>action(()=>api('close',{}));el('close-early').onclick=()=>{if(!confirm('Close the study now? Readings that are not saved stay unknown, and answers freeze.'))return;action(()=>api('close',{}));};
 el('grading').onsubmit=e=>{e.preventDefault();action(async()=>{const scores={};grading.items.forEach((item,i)=>{const value=el('grade-'+i).value;if(value==='')throw Error('Choose a score for every short answer.');(scores[item.trial_id]??={})[item.qid]=Number(value);});report=await api('grade',{study_digest:grading.study_digest,scores});showAnalysis();});};
 refresh();setInterval(refresh,5000);
 </script></body></html>"""

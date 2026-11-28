@@ -11,7 +11,7 @@ from typing import Literal
 
 import pytest
 
-from map_sample import large_map, shop_map
+from map_sample import CHECKOUT, large_map, shop_map
 from prc.changemap import ChangeMap, Edge, Step, SymbolStatus
 from prc.pipeline import _change_map_from_stored
 from prc.presentation import graphdoc
@@ -199,6 +199,18 @@ def test_graphdoc_matches_goldens() -> None:
         assert (DATA / (name + ".json")).read_text() == canon(to_graph_doc(change_map).doc), name
 
 
+def test_walkthrough_uses_symbol_id_when_qualified_name_is_empty() -> None:
+    change_map = shop_map()
+    symbols = tuple(
+        dataclasses.replace(symbol, qualname="") if symbol.id == CHECKOUT else symbol
+        for symbol in change_map.symbols
+    )
+    plotted = to_graph_doc(dataclasses.replace(change_map, symbols=symbols))
+
+    assert validate_contract(plotted.doc) == ()
+    assert CHECKOUT in [step["heading"] for step in plotted.doc["walkthrough"]["steps"]]
+
+
 def test_graphdoc_ids_and_integrity() -> None:
     for _name, change_map in cases().items():
         plotted = to_graph_doc(change_map)
@@ -210,14 +222,25 @@ def test_graphdoc_ids_and_integrity() -> None:
             assert ID.match(nid) is not None
         for node in doc["nodes"]:
             if node["id"].startswith("s"):
-                assert change_map.symbols[int(node["id"][1:])].id
+                index = int(node["id"][1:])
+                symbol = change_map.symbols[index]
+                assert node["files"][0]["path"] == symbol.path
+                assert node["label"] == graphdoc._shorten(symbol.qualname or symbol.id, MAX_LABEL)
+                assert plotted.symbol_index[symbol.id] == index
             elif node["id"].startswith("f"):
-                assert change_map.files[int(node["id"][1:])].path
+                index = int(node["id"][1:])
+                path = change_map.files[index].path
+                assert node["files"][0]["path"] == path
+                assert plotted.file_index[path] == index
             else:
                 assert node["id"].startswith("g"), node["id"]
         for edge in doc["edges"]:
             assert edge["id"].startswith("e")
-            assert change_map.edges[int(edge["id"][1:])]
+            source = change_map.edges[int(edge["id"][1:])]
+            assert edge["from"] == f"s{plotted.symbol_index[source.source]}"
+            assert edge["to"] == f"s{plotted.symbol_index[source.target]}"
+            assert edge["delta"] == graphdoc.EDGE_DELTA[source.status]
+            assert (edge.get("label") == "name-only") == (source.resolution == "name")
             assert edge["from"] in node_ids and edge["to"] in node_ids
         for n, step in enumerate(doc["walkthrough"]["steps"]):
             assert step["id"] == "w" + str(n)

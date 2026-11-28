@@ -42,7 +42,7 @@ def load_pairs(path: Path) -> list[PairOutcome]:
 
 
 def load_pairs_with_protocol(path: Path) -> tuple[list[PairOutcome], Protocol | None]:
-    """Load pair outcomes; new results carry an explicit sealed protocol block."""
+    """Load pair outcomes and the optional protocol block recorded in the results file."""
 
     raw = json.loads(path.read_text())
     protocol_block = raw.get("protocol")

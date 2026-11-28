@@ -94,12 +94,16 @@ def _line_counts(
         "--",
         f":(literal){change.path}",
     )
-    records = [record for record in raw.split(b"\x00") if record]
+    records = []
+    for record in raw.split(b"\x00"):
+        if not record:
+            continue
+        added, removed, path = record.split(b"\t", 2)
+        if path.decode("utf-8", errors="surrogateescape") == change.path:
+            records.append((added, removed))
     if len(records) != 1:
         raise GitError(f"numstat expected one record for {change.path!r}, got {len(records)}")
-    added, removed, path = records[0].split(b"\t", 2)
-    if path.decode("utf-8", errors="surrogateescape") != change.path:
-        raise GitError(f"numstat path mismatch for {change.path!r}")
+    added, removed = records[0]
     return int(added), int(removed)
 
 

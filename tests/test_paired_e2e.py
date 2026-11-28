@@ -67,61 +67,67 @@ def test_paired_eval_full_lifecycle_through_cli(tmp_path: Path) -> None:
         stderr=subprocess.PIPE,
         text=True,
     )
-    assert process.stdout is not None
-    url_line = ""
-    deadline = time.time() + 15
-    while time.time() < deadline:
-        url_line = process.stdout.readline().strip()
-        if url_line:
-            break
-    assert url_line.startswith("paired-eval session: http://127.0.0.1:"), url_line
-    server_url = url_line.removeprefix("paired-eval session: ")
-    _, preview = http("GET", f"{server_url}/api/preview")
+    try:
+        assert process.stdout is not None
+        url_line = ""
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            url_line = process.stdout.readline().strip()
+            if url_line:
+                break
+        assert url_line.startswith("paired-eval session: http://127.0.0.1:"), url_line
+        server_url = url_line.removeprefix("paired-eval session: ")
+        _, preview = http("GET", f"{server_url}/api/preview")
 
-    status, body = http(
-        "POST",
-        f"{server_url}/api/start",
-        {
-            "trial_id": json.loads(preview)["trial_id"],
-            "familiarity": {"seen_before": False, "note": ""},
-            "cross_tool_exposure": {"saw_other_aid": False, "note": ""},
-        },
-        origin=server_url,
-    )
-    assert status == 200, body
+        status, body = http(
+            "POST",
+            f"{server_url}/api/start",
+            {
+                "trial_id": json.loads(preview)["trial_id"],
+                "familiarity": {"seen_before": False, "note": ""},
+                "cross_tool_exposure": {"saw_other_aid": False, "note": ""},
+            },
+            origin=server_url,
+        )
+        assert status == 200, body
 
-    status, state_body = http("GET", f"{server_url}/api/state")
-    active = json.loads(state_body)["active"]
-    assert status == 200 and active["aid_kind"] in ("lens", "prc")
+        status, state_body = http("GET", f"{server_url}/api/state")
+        active = json.loads(state_body)["active"]
+        assert status == 200 and active["aid_kind"] in ("lens", "prc")
 
-    status, _ = http(
-        "POST",
-        f"{server_url}/api/answers",
-        {
-            "trial_id": active["trial_id"],
-            "answers": {"q1": "cache/evict.go", "q2": "trigger", "q3": "churn"},
-            "confidence": {"q1": 80, "q2": 60, "q3": 40},
-        },
-        origin=server_url,
-    )
-    assert status == 200
+        status, _ = http(
+            "POST",
+            f"{server_url}/api/answers",
+            {
+                "trial_id": active["trial_id"],
+                "answers": {"q1": "cache/evict.go", "q2": "trigger", "q3": "churn"},
+                "confidence": {"q1": 80, "q2": 60, "q3": 40},
+            },
+            origin=server_url,
+        )
+        assert status == 200
 
-    status, body = http(
-        "POST",
-        f"{server_url}/api/submit",
-        {
-            "trial_id": active["trial_id"],
-            "cross_tool_exposure": {"saw_other_aid": False, "note": ""},
-        },
-        origin=server_url,
-    )
-    assert status == 200, body
+        status, body = http(
+            "POST",
+            f"{server_url}/api/submit",
+            {
+                "trial_id": active["trial_id"],
+                "cross_tool_exposure": {"saw_other_aid": False, "note": ""},
+            },
+            origin=server_url,
+        )
+        assert status == 200, body
 
-    # second trial stays pending; close retains it unknown
-    status, _ = http("POST", f"{server_url}/api/close", {}, origin=server_url)
-    assert status == 200
-    process.terminate()
-    process.wait(timeout=10)
+        # second trial stays pending; close retains it unknown
+        status, _ = http("POST", f"{server_url}/api/close", {}, origin=server_url)
+        assert status == 200
+    finally:
+        process.terminate()
+        try:
+            process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
 
     grading_path = ARTIFACT / "grading.json"
     prc("eval-export", str(study), "--out", str(grading_path))

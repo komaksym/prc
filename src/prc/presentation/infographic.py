@@ -364,7 +364,7 @@ def _doc_lines(file: dict[str, Any], side: str, source: str | None) -> dict[int,
             and isinstance(first.value.value, str)
             and first.lineno in changed
         ):
-            summary = first.value.value.splitlines()[0].replace("`", "").strip()
+            summary = next(iter(first.value.value.splitlines()), "").replace("`", "").strip()
             if summary:
                 found[node.lineno] = summary.removeprefix("Return the ")
     return found
@@ -968,9 +968,7 @@ def gate(png: Path, br: InfographicBrief) -> GateDecision:
     if decision.verdict != "pass":
         return decision
     if not br.relations:
-        return GateDecision(
-            "flat", (), (), decision.detail | {"reason": "no code relationships available"}
-        )
+        return score_drawing(decision, [])
     rgb = diagram.decode_rgb(png)
     if rgb is None:
         return tool_decision(version, ["ffmpeg"], tuple(reads))

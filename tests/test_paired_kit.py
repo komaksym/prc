@@ -35,10 +35,16 @@ def test_paired_protocol_v2_is_bounded_and_uncapped(make_paired: Any) -> None:
     assert [pair.pair_id for pair in loaded.pairs] == [1]
 
 
-def test_duplicate_pr_identity_fails_even_at_different_head(make_paired: Any) -> None:
+@pytest.mark.parametrize("case_variant", [False, True])
+def test_duplicate_pr_identity_fails_even_at_different_head(
+    make_paired: Any, case_variant: bool
+) -> None:
     fixture = make_paired(pairs=2)
     clone = copy.deepcopy(fixture.data["pairs"][0]["snapshots"][0])
-    fixture.data["pairs"][1]["snapshots"][1]["pr_identity"] = clone["pr_identity"]
+    identity = clone["pr_identity"]
+    fixture.data["pairs"][1]["snapshots"][1]["pr_identity"] = (
+        identity.upper() if case_variant else identity
+    )
     fixture.data["pairs"][1]["snapshots"][1]["head_sha"] = "a" * 40  # different commit, same PR
     fixture.data["pairs"][1]["snapshots"][1]["lens"]["reviewed_sha"] = "a" * 40
     fixture.data["pairs"][1]["snapshots"][1]["lens"]["headSha"] = "a" * 40
@@ -56,9 +62,11 @@ def test_duplicate_pr_identity_fails_even_at_different_head(make_paired: Any) ->
     "identity",
     [
         "willtho89/librarySync#98",
+        "WILLTHO89/LIBRARYSYNC#98",
         "cybersemics/em#5756",
         "swarm-deploy/swarm-deploy#116",
         "some-familiar/repo#7",
+        "Some-Familiar/Repo#7",
     ],
 )
 def test_exposed_or_familiar_pr_rejected(make_paired: Any, identity: str) -> None:
@@ -67,6 +75,18 @@ def test_exposed_or_familiar_pr_rejected(make_paired: Any, identity: str) -> Non
     fixture.save()
 
     with pytest.raises(kit.KitError, match="exposed|familiar"):
+        kit.load_manifest(fixture.manifest)
+
+
+@pytest.mark.parametrize("value", ["some-familiar/repo#7", {}, None])
+def test_familiar_pr_ids_requires_a_list(make_paired: Any, value: Any) -> None:
+    fixture = make_paired(pairs=1)
+    if value is None:
+        del fixture.data["familiar_pr_ids"]
+    else:
+        fixture.data["familiar_pr_ids"] = value
+    fixture.save()
+    with pytest.raises(kit.KitError, match="familiar_pr_ids must be a list"):
         kit.load_manifest(fixture.manifest)
 
 
@@ -246,6 +266,7 @@ def test_grade_rejects_unknown_ids_bad_anchors_and_blank_awards(make_paired: Any
     kit.export_blinded(fixture.study, grading)
     items = json.loads(grading.read_text())["items"]
     trial_id = items[0]["trial_id"]
+    all_trials = {item["trial_id"] for item in items}
 
     def write_scores(scores: dict[str, Any], digest: str | None = None) -> Path:
         path = Path(fixture.root) / "scores.json"
@@ -267,19 +288,45 @@ def test_grade_rejects_unknown_ids_bad_anchors_and_blank_awards(make_paired: Any
             fixture.study, write_scores({trial_id: {"qX": 1.0}}), fixture.root / "r3.json"
         )
     with pytest.raises(kit.KitError, match="qid"):
-        all_trials = {item["trial_id"] for item in items}
         kit.apply_scores(
             fixture.study,
             write_scores({trial: {"qX": 1.0, "qY": 0.5, "qZ": 1.0} for trial in all_trials}),
             fixture.root / "r3b.json",
         )
     with pytest.raises(kit.KitError, match="anchor"):
-        all_trials = {item["trial_id"] for item in items}
         kit.apply_scores(
             fixture.study,
             write_scores({trial: {item["qid"]: 0.25 for item in items} for trial in all_trials}),
             fixture.root / "r4.json",
         )
+    with pytest.raises(kit.KitError, match="blank answers"):
+        kit.apply_scores(
+            fixture.study,
+            write_scores({trial: {"q1": 1.0, "q2": 0.5, "q3": 1.0} for trial in all_trials}),
+            fixture.root / "r5.json",
+        )
+
+
+@pytest.mark.parametrize("shape", ["document", "missing scores", "scores", "awarded scores"])
+def test_grade_rejects_non_object_score_shapes(make_paired: Any, shape: str) -> None:
+    fixture = make_paired(pairs=1)
+    kit.prepare_study(fixture.manifest, fixture.study)
+    _submit_all(fixture.study)
+    kit.close_study(fixture.study)
+    trials = json.loads((fixture.study / "session.json").read_text())["trials"]
+    payload: Any = {"study_digest": kit.study_digest(fixture.study)}
+    if shape == "document":
+        payload = []
+    elif shape == "scores":
+        payload["scores"] = list(trials)
+    elif shape == "awarded scores":
+        payload["scores"] = dict.fromkeys(trials, ["q1", "q2", "q3"])
+    path = fixture.root / "scores.json"
+    path.write_text(json.dumps(payload))
+    out = fixture.root / "results.json"
+    with pytest.raises(kit.KitError, match="must be an object"):
+        kit.apply_scores(fixture.study, path, out)
+    assert not out.exists()
 
 
 def test_grade_builds_results_with_protocol_and_unknowns(make_paired: Any) -> None:

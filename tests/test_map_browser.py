@@ -16,7 +16,7 @@ from playwright import sync_api as playwright
 
 from map_sample import CHECKOUT, large_map, shop_map
 from pngcheck import luminance, variance
-from prc.changemap import ChangeMap
+from prc.changemap import ChangeMap, Step
 from prc.presentation.graphdoc import to_graph_doc
 from prc.presentation.render_map import render_map
 
@@ -35,7 +35,7 @@ def world_variance(png: bytes) -> float:
 @pytest.fixture(scope="module")
 def browser() -> Iterator[Any]:
     with playwright.sync_playwright() as driver:
-        launched = driver.chromium.launch()
+        launched = driver.chromium.launch(headless=True)
         yield launched
         launched.close()
 
@@ -274,6 +274,78 @@ def test_map_browser_hooks(open_map: Callable[[ChangeMap], Opened], tmp_path: Pa
     for i, step in enumerate(steps):
         page.evaluate("t => window.prcTour.seek(t)", step["start"] + step["duration"] / 2)
         shot(page, tmp_path, f"shop-step-{i:02d}-{step['kind']}")
+    assert opened.problems == []
+
+
+def test_keyboard_steps_through_tour(
+    open_map: Callable[[ChangeMap], Opened], tmp_path: Path
+) -> None:
+    opened = open_map(shop_map())
+    page = opened.page
+    captions = page.evaluate("window.prcTour.steps.slice(0, 3).map(step => step.caption)")
+    for index, key in enumerate(("ArrowRight", "ArrowRight", "Space")):
+        page.keyboard.press(key)
+        page.wait_for_function(
+            """caption => document.querySelector('#caption .cap-main')?.textContent === caption.main
+                && document.querySelector('#caption .cap-sub')?.textContent === caption.sub
+                && Number(getComputedStyle(document.querySelector('#caption')).opacity) > 0.8""",
+            arg=captions[index],
+        )
+        shot(page, tmp_path, f"keyboard-step-{index}")
+    assert opened.problems == []
+
+
+def test_long_title_leaves_play_visible_at_1280(
+    open_map: Callable[[ChangeMap], Opened], tmp_path: Path
+) -> None:
+    change_map = dataclasses.replace(shop_map(), title="Refactor the session pipeline " * 6)
+    page = open_map(change_map).page
+    page.set_viewport_size({"width": 1280, "height": 800})
+    play = page.locator("#play").bounding_box()
+    title = page.locator("#title").bounding_box()
+
+    assert play is not None and title is not None
+    assert play["x"] + play["width"] <= 1280
+    assert title["x"] + title["width"] <= play["x"]
+    shot(page, tmp_path, "long-title-1280")
+
+
+def test_map_without_symbols_reports_zero_and_keeps_files_navigable(
+    open_map: Callable[[ChangeMap], Opened], tmp_path: Path
+) -> None:
+    shop = shop_map()
+    files_only = dataclasses.replace(
+        shop,
+        symbols=(),
+        edges=(),
+        files=tuple(dataclasses.replace(file, symbols=()) for file in shop.files),
+        tour=(Step("overview", (), None), Step("summary", (), None)),
+    )
+    opened = open_map(files_only)
+    page = opened.page
+    assert "0 parsed symbols changed" in page.locator(".stats").inner_text().replace("\n", " ")
+    assert page.locator(".fallback, .empty").count() == 0
+    page.locator("#changed-files summary").click()
+    assert page.locator(".flink").all_text_contents() == [file.path for file in files_only.files]
+    shot(page, tmp_path, "files-without-symbols")
+    assert opened.problems == []
+
+
+def test_call_links_navigate_between_connected_symbols(
+    open_map: Callable[[ChangeMap], Opened], tmp_path: Path
+) -> None:
+    change_map = shop_map()
+    opened = open_map(change_map)
+    page = opened.page
+    page.click(checkout_node(change_map))
+    drawer = page.locator("#drawer")
+    callee = drawer.get_by_role("button", name=re.compile(r"^apply_discount\b"))
+    assert callee.count() == 1
+    shot(page, tmp_path, "checkout-call-links")
+    callee.click()
+    assert drawer.locator(".d-name").inner_text() == "apply_discount"
+    assert drawer.get_by_role("button", name=re.compile(r"^checkout\b")).count() == 1
+    shot(page, tmp_path, "apply-discount-call-links")
     assert opened.problems == []
 
 

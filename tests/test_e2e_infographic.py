@@ -49,12 +49,16 @@ def page_brief(lines: list[str]) -> gate.InfographicBrief:
     )
 
 
-def render_lines_png(lines: list[str], path: Path) -> Path:
+def render_lines_png(lines: list[str], path: Path, font: str = "Georgia,serif") -> Path:
     from playwright.sync_api import sync_playwright
 
     path.parent.mkdir(parents=True, exist_ok=True)
     items = "".join("<div>" + html.escape(line) + "</div>" for line in lines)
-    ocr_style = "body{background:#fff;color:#111;font:44px/1.7 Georgia,serif;letter-spacing:2px;margin:48px}div{margin:0 0 14px}"
+    ocr_style = (
+        "body{background:#fff;color:#111;font:44px/1.7 "
+        + font
+        + ";letter-spacing:2px;margin:48px}div{margin:0 0 14px}"
+    )
     html_path = path.with_suffix(".html")
     html_path.write_text(
         "<!doctype html><html><head><meta charset='utf-8'>"
@@ -285,8 +289,10 @@ def test_gate_real_tesseract_images(tmp_path: Path) -> None:
     PROOF.mkdir(parents=True, exist_ok=True)
     brief = page_brief(LINES)
     good = render_lines_png(LINES, tmp_path / "good.png")
-    PROOF.joinpath("flat.png").write_bytes(good.read_bytes())
-    assert gate.gate(good, brief).verdict == "flat"
+    PROOF.joinpath("no-relations.png").write_bytes(good.read_bytes())
+    decision = gate.gate(good, brief)
+    assert decision.verdict == "pass"
+    assert decision.detail["relations"] == []
 
     bad_lines = LINES + ["watermelon quokka"]
     bad = render_lines_png(bad_lines, tmp_path / "bad.png")
@@ -467,6 +473,74 @@ def test_explain_without_infographic_fails_loudly(
     assert outs, "failed build still publishes its evidence folder"
     assert (outs[0] / "infographic" / "brief.json").exists()
     assert (outs[0] / "infographic" / "check.json").exists()
+
+
+def test_explain_cli_keeps_published_board_on_failed_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from prc import pipeline
+    from prc.cli import main
+    from prc.explainer import render as explain_render
+
+    monkeypatch.setattr(explain_render, "render", lambda *a: explain_render.Rendered(1, 1, [], []))
+    monkeypatch.setattr(pipeline, "render_pr_card", lambda *a: None)
+    args = [
+        "explain", "--source", "fixture:shop", "--board", str(BOARD), "--voice", "none",
+        "--out", str(tmp_path / "out"), "--store", str(tmp_path / "store"),
+    ]  # fmt: skip
+    candidate = tmp_path / "candidate.png"
+    candidate.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+    monkeypatch.setattr(gate, "gate", lambda *a: gate.GateDecision("pass", (), (), {}))
+    assert main([*args, "--infographic", str(candidate)]) == 0
+    out = Path(json.loads(capsys.readouterr().out)["out"])
+    before = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+    monkeypatch.setattr(gate, "gate", lambda *a: gate.GateDecision("flat", (), (), {}))
+    assert main([*args, "--infographic", str(candidate)]) == 2
+    stderr = capsys.readouterr().err
+    (evidence,) = set(out.parent.iterdir()) - {out}
+    assert str(evidence / "infographic" / "check.json") in stderr
+    assert {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+    assert not (evidence / "infographic.png").exists()
+    checks = json.loads((evidence / "infographic" / "check.json").read_text())
+    assert checks[0]["verdict"] == "flat"
+    run = json.loads((evidence / "run.json").read_text())
+    assert run["doc"] == str(evidence / "doc.html")
+
+
+@pytest.mark.skipif(not gate.tesseract_version(), reason="Tesseract is unavailable")
+def test_explain_cli_publishes_grounded_board_without_relations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from prc import pipeline
+    from prc.cli import main
+    from prc.explainer import render as explain_render
+
+    monkeypatch.setattr(explain_render, "render", lambda *a: explain_render.Rendered(1, 1, [], []))
+    monkeypatch.setattr(pipeline, "render_pr_card", lambda *a: None)
+    stored = json.loads((ROOT / "tests/data/explainer/maps/pr12.json").read_text())
+    stored.update(title="Update documentation", files=[], symbols=[], edges=[], tour=[])
+    stored["brief"].update(title=stored["title"], files=[], checks=[], mismatches=[])
+    stored_path = tmp_path / "map.json"
+    stored_path.write_text(json.dumps(stored))
+    board = tmp_path / "board.json"
+    board.write_text(json.dumps({"scenes": [{"type": "title", "say": ["Update documentation."]}]}))
+    args = [
+        "explain", "--source", "fixture:shop", "--board", str(board), "--map", str(stored_path),
+        "--voice", "none", "--out", str(tmp_path / "out"), "--store", str(tmp_path / "store"),
+    ]  # fmt: skip
+    assert main(args) == 2
+    capsys.readouterr()
+    (out,) = (tmp_path / "out").iterdir()
+    brief = json.loads((out / "infographic" / "brief.json").read_text())
+    assert brief["relations"] == []
+    candidate = render_lines_png(brief_texts(out), tmp_path / "candidate.png", "Arial,sans-serif")
+
+    assert main([*args, "--infographic", str(candidate)]) == 0, capsys.readouterr().err
+    assert (out / "infographic.png").read_bytes() == candidate.read_bytes()
+    (verdict,) = json.loads((out / "infographic" / "check.json").read_text())
+    assert verdict["verdict"] == "pass"
+    assert verdict["relations"] == []
 
 
 def test_explain_rejects_bad_infographic_flag(tmp_path: Path) -> None:

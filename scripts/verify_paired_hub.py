@@ -77,6 +77,8 @@ def main() -> None:
         assert FORBIDDEN not in str(fixture.manifest), fixture.manifest
         study = scratch / "study"
         summary = kit.prepare_study(fixture.manifest, study)
+        early_study = scratch / "early-study"
+        kit.prepare_study(fixture.manifest, early_study)
         assert FORBIDDEN not in str(study), study
         checks["trials"] = summary["trials"]
         actions.append({"action": "prepare_study", "trials": summary["trials"]})
@@ -86,7 +88,7 @@ def main() -> None:
         thread.start()
         actions.append({"action": "serve", "url": "loopback"})
         with sync_playwright() as driver:
-            browser = driver.chromium.launch()
+            browser = driver.chromium.launch(headless=True)
             try:
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
                 page.on("pageerror", lambda err: errors.append(str(err)))
@@ -119,6 +121,22 @@ def main() -> None:
                     True,
                     "02-preview.png",
                 )
+                page.get_by_role("button", name="Back without starting").click()
+                page.get_by_role("button", name="Prepare next reading").wait_for(timeout=10000)
+                assert not page.locator("#preview").is_visible()
+                assert not page.locator("#trial").is_visible()
+                page.screenshot(path=str(proof / "02b-back.png"))
+                _record(
+                    steps,
+                    "back",
+                    "Back without starting",
+                    "return to landing",
+                    "prepare visible with no active reading",
+                    True,
+                    "02b-back.png",
+                )
+                page.get_by_role("button", name="Prepare next reading").click()
+                page.locator("#preview").wait_for(state="visible", timeout=10000)
                 page.get_by_label("I have seen this PR before").set_checked(False)
                 page.get_by_label("I have seen another explanation for this PR").set_checked(False)
                 page.get_by_role("button", name="Start timed reading").click()
@@ -215,19 +233,27 @@ def main() -> None:
                 page.get_by_label("I have seen another explanation for this PR").set_checked(False)
                 page.get_by_role("button", name="Start timed reading").click()
                 page.locator("#trial").wait_for(state="visible", timeout=10000)
-                page.get_by_label("Question 2", exact=True).fill(
-                    "Abort path draft that must survive."
-                )
+                with urllib.request.urlopen(url + "/api/state", timeout=10) as response:
+                    active = json.load(response)["active"]
+                qid = active["questions"][1]["qid"]
+                abort_answer = "Abort path draft that must survive."
+                page.get_by_label("Question 2", exact=True).fill(abort_answer)
                 page.get_by_role("status").filter(has_text="Saved").wait_for(timeout=15000)
                 page.get_by_role("button", name="Abort reading", exact=True).click()
                 page.get_by_role("button", name="Prepare next reading").wait_for(timeout=10000)
+                saved = json.loads((study / "session.json").read_text())
+                aborted = saved["trials"][active["trial_id"]]
+                assert aborted["state"] == "aborted"
+                assert aborted["answers"].get(qid) == abort_answer, (
+                    "abort lost the Question 2 draft"
+                )
                 page.screenshot(path=str(proof / "08-aborted.png"))
                 _record(
                     steps,
                     "abort",
                     "Abort reading",
                     "abort keeps draft and offers next",
-                    "prepare visible",
+                    "Question 2 draft persisted and prepare visible",
                     True,
                     "08-aborted.png",
                 )
@@ -306,6 +332,31 @@ def main() -> None:
                     True,
                     "12-analysis.png",
                 )
+                early_server, early_url = session.serve(early_study)
+                with early_server:
+                    early_thread = threading.Thread(target=early_server.serve_forever, daemon=True)
+                    early_thread.start()
+                    try:
+                        page.goto(early_url)
+                        page.get_by_role("button", name="Close study now", exact=True).click()
+                        page.get_by_text("Study closed", exact=True).wait_for(timeout=10000)
+                        early_state = json.loads((early_study / "session.json").read_text())
+                        assert early_state["closed"] and all(
+                            trial["state"] == "pending" for trial in early_state["trials"].values()
+                        )
+                        page.screenshot(path=str(proof / "13-closed-early.png"))
+                        _record(
+                            steps,
+                            "close-early",
+                            "Close study now",
+                            "close with pending readings",
+                            "study closed and readings still pending",
+                            True,
+                            "13-closed-early.png",
+                        )
+                    finally:
+                        early_server.shutdown()
+                        early_thread.join()
                 assert not errors, errors
                 actions.append({"action": "button pass", "steps": len(steps)})
             finally:
@@ -336,11 +387,13 @@ def main() -> None:
         (proof / f"{n}.png").is_file()
         for n in (
             "01-landing",
+            "02b-back",
             "03-active",
             "06-submitted",
             "07-familiar-refusal",
             "10-closed",
             "12-analysis",
+            "13-closed-early",
         )
     )
     print("PASS: every hub button path passed with recovery guidance and evidence.")

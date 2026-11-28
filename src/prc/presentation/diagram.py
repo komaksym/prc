@@ -177,35 +177,46 @@ def crossings(labels: Labels, one: Box, other: Box, parts: set[int]) -> int:
     return runs
 
 
-def _longest(mask: Ink) -> int:
-    """Longest run of True down any column."""
+def _longest(mask: Ink, bounded: Ink, support: int) -> int:
+    """Longest ink run with at least that many bounded pixels in the same column."""
     best = 0
-    for column in mask.T:
+    for column, narrow in zip(mask.T, bounded.T, strict=True):
         edges = np.diff(np.concatenate(([0], column.astype(np.int8), [0])))
         starts, ends = np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0]
-        if starts.size:
-            best = max(best, int((ends - starts).max()))
+        counts = np.concatenate(([0], np.cumsum(narrow)))
+        lengths = (ends - starts)[counts[ends] - counts[starts] >= support]
+        if lengths.size:
+            best = max(best, int(lengths.max()))
     return best
 
 
-def straight_run(labels: Labels, one: Box, other: Box, parts: set[int]) -> int:
-    """Longest unbroken run of the components across the gap, along the axis that joins the boxes.
+def _stroke_run(strip: Labels, left: int, right: int, parts: set[int], flank: int) -> int:
+    """Find a run with clear flanks along its shaft, allowing a wider head or junction."""
+    ink = np.isin(strip[:, max(0, left - flank) : right + flank], list(parts))
+    ink = np.pad(ink, ((0, 0), (max(0, flank - left), max(0, right + flank - strip.shape[1]))))
+    width = right - left
+    center = ink[:, flank : flank + width]
+    bounded = center & ~ink[:, :width] & ~ink[:, -width:]
+    return _longest(center, bounded, flank) * SCALE
+
+
+def straight_run(labels: Labels, one: Box, other: Box, parts: set[int], line_height: int) -> int:
+    """Longest unbroken stroke across the gap, along the axis that joins the boxes.
 
     Boxes stacked with shared columns are scanned down those columns; boxes side by side with
     shared rows are scanned along those rows. Other pairs give 0. In image pixels.
     """
+    flank = max(GAP + 1, line_height // (2 * SCALE))
     a, b = _scaled(one), _scaled(other)
     if a[1] > b[1]:
         a, b = b, a
     left, right = max(a[0], b[0]), min(a[0] + a[2], b[0] + b[2])
     if right > left and b[1] > a[1] + a[3]:
-        gap = np.isin(labels[a[1] + a[3] : b[1], left:right], list(parts))
-        return _longest(gap) * SCALE
+        return _stroke_run(labels[a[1] + a[3] : b[1]], left, right, parts, flank)
     a, b = (a, b) if a[0] <= b[0] else (b, a)
     top, bottom = max(a[1], b[1]), min(a[1] + a[3], b[1] + b[3])
     if bottom > top and b[0] > a[0] + a[2]:
-        gap = np.isin(labels[top:bottom, a[0] + a[2] : b[0]], list(parts))
-        return _longest(gap.T) * SCALE
+        return _stroke_run(labels[:, a[0] + a[2] : b[0]].T, top, bottom, parts, flank)
     return 0
 
 
@@ -213,6 +224,7 @@ def link(labels: Labels, one: Box, other: Box, line_height: int) -> Link:
     shared = touched(labels, one, line_height) & touched(labels, other, line_height)
     if not shared:
         return Link(drawn=False, shared=False, run=0, crossings=0)
-    run, runs = straight_run(labels, one, other, shared), crossings(labels, one, other, shared)
+    run = straight_run(labels, one, other, shared, line_height)
+    runs = crossings(labels, one, other, shared)
     drawn = run >= LINE_RUN * line_height or runs >= CROSSINGS
     return Link(drawn=drawn, shared=True, run=run, crossings=runs)

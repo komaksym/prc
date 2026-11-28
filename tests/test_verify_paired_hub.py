@@ -42,7 +42,7 @@ def test_recipe_requires_refusal_recovery() -> None:
 
 def test_driver_covers_every_button_and_evidence() -> None:
     text = DRIVER.read_text(encoding="utf-8")
-    for button in BUTTONS:
+    for button in (*BUTTONS, "Back without starting", "Close study now"):
         assert button in text, f"driver must click {button}"
     assert "checks.json" in text
     assert "paired-study/private" in text

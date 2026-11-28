@@ -349,17 +349,18 @@ def _symbol_step(change_map: ChangeMap, step: Step) -> tuple[str, str]:
     name = _shorten(_short_name(sid) if sid else step.kind, MAX_HEADING)
     if sym is None:
         return name, _shorten(step.kind + " " + sid if sid else step.kind, MAX_BODY)
+    label = sym.qualname or sym.id
     if step.kind == "test":
         targets = sorted(
             {e.target for e in change_map.edges if e.source == sid and e.target != sid}
         )
         cover = "calls " + ", ".join(_short_name(t) for t in targets[:2]) if targets else "changed"
-        return _shorten("Test " + sym.qualname, MAX_HEADING), _shorten(
+        return _shorten("Test " + label, MAX_HEADING), _shorten(
             _status_word(sym.status) + " test " + cover + ".", MAX_BODY
         )
     via = _short_name(step.via) if step.via else ""
     tail = "called by " + via if via else sym.path
-    return _shorten(sym.qualname, MAX_HEADING), _shorten(
+    return _shorten(label, MAX_HEADING), _shorten(
         _status_word(sym.status)
         + " +"
         + str(sym.added)

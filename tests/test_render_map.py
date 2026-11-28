@@ -74,7 +74,13 @@ def test_hostile_strings_stay_inert_data() -> None:
 ASSET_BAN = re.compile(
     r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b|new Function"
 )
-CALL_BAN = re.compile(r"setTimeout\(\s*['`]|setInterval\(\s*['`]")
+CALL_BAN = re.compile(r"""set(?:Timeout|Interval)\(\s*['"`]""")
+
+
+@pytest.mark.parametrize("timer", ["setTimeout", "setInterval"])
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+def test_string_timer_is_rejected(timer: str, quote: str) -> None:
+    assert CALL_BAN.search(f"{timer}( {quote}code{quote}, 0)")
 
 
 def test_assets_never_parse_markup_or_load_resources() -> None:

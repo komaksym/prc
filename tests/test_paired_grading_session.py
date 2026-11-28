@@ -3,6 +3,9 @@ from __future__ import annotations
 import copy
 import json
 import threading
+import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -67,6 +70,49 @@ def test_grading_and_analysis_refuse_before_close(grading_server: tuple[str, Pat
             start(url)
         elif phase == "active":
             post(url, "/api/submit", {"cross_tool_exposure": {"saw_other_aid": False}})
+
+
+@pytest.mark.parametrize("path", ["/api/answers", "/api/submit", "/api/abort"])
+@pytest.mark.parametrize("field", ["answers", "confidence"])
+@pytest.mark.parametrize("value", [[], "text", None])
+def test_answer_fields_must_be_objects(
+    grading_server: tuple[str, Path], path: str, field: str, value: Any
+) -> None:
+    url, root = grading_server
+    assert start(url)[0] == 200
+    before = (root / "session.json").read_bytes()
+    report = {"cross_tool_exposure": {"saw_other_aid": False}, field: value}
+    status, body = post(url, path, report)
+    assert status == 409
+    assert json.loads(body)["error"] == f"{field} must be an object"
+    assert (root / "session.json").read_bytes() == before
+
+
+def test_preview_sweeps_expired_reading(
+    grading_server: tuple[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, root = grading_server
+    status, body = start(url)
+    assert status == 200
+    expired = json.loads(body)["trial_id"]
+    past_deadline = time.time() + 1300
+    monkeypatch.setattr(session, "_now", lambda: past_deadline)
+    status, body = get(url, "/api/preview")
+    assert status == 200
+    assert json.loads(body)["trial_id"] != expired
+    saved = json.loads((root / "session.json").read_text())
+    assert saved["trials"][expired]["state"] == "timed_out"
+
+
+def test_get_requires_loopback_host(grading_server: tuple[str, Path]) -> None:
+    url, _ = grading_server
+    close_with_answers(url)
+    assert get(url, "/api/grading")[0] == 200
+    request = urllib.request.Request(url + "/api/grading", headers={"Host": "example.invalid"})
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(request, timeout=5).close()
+    assert refused.value.code == 403
+    refused.value.close()
 
 
 def test_closed_grading_is_persisted_blinded_and_answers_stay_frozen(
@@ -177,7 +223,16 @@ def test_grade_analyzes_missing_pairs_and_preserves_provenance(
     close_with_answers(url)
     sheet = json.loads(get(url, "/api/grading")[1])
     payload = scores_for(sheet)
-    assert post(url, "/api/grade", payload, origin="http://evil:1")[0] == 403
+    request = urllib.request.Request(
+        url + "/api/grade",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "Origin": "http://example.invalid"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(request, timeout=5).close()
+    assert refused.value.code == 403
+    refused.value.close()
     assert post(url, "/api/grade", payload)[0] == 200
     report = json.loads(get(url, "/api/analysis")[1])
     assert report == json.loads((root / "analysis.json").read_text())

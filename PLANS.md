@@ -1,3 +1,16 @@
+# PR #10 review fixes, 2026-11-28
+
+## Summary
+
+Validate each P1 and P2 report against the reviewed revision. Fix confirmed
+bugs and misleading evidence in separate worktrees, then verify the combined
+changes and ask the reviewers to check the new head.
+
+- [ ] Fix explanation publication, image validation, narration, and acquisition.
+- [ ] Fix study input handling, process lifecycle, and verification gaps.
+- [ ] Reconcile reviewer findings in documentation, fixtures, and test coverage.
+- [ ] Run release verification, push the existing PR, and check the new reviews.
+
 # Pull request reconciliation, 2026-11-27
 
 ## Summary

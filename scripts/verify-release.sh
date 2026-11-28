@@ -6,6 +6,8 @@
 set -euo pipefail
 
 UV_OFFLINE=""
+WITH_WHISPER="${PRC_VERIFY_WITH_WHISPER:-0}"
+WHISPER_REQUIREMENT="openai-whisper==20250625"
 if [ "${1:-}" = "--offline" ]; then
   UV_OFFLINE="--offline"
   shift
@@ -58,17 +60,20 @@ uv run $UV_OFFLINE mypy > "$proof/typecheck.log" 2>&1
 # The listening E2E transcribes real speech. An offline check must run it; an online check
 # names the gap instead of skipping, because this script fails on a skipped case.
 pytest_args=(-q "--junitxml=$proof/tests.xml")
-if ! uv run $UV_OFFLINE python -c 'from prc.explainer.listen import find_engine; find_engine()' > "$proof/recognizer.log" 2>&1; then
-  if [ -n "$UV_OFFLINE" ]; then
-    echo "verify-release.sh --offline needs a speech recognizer to run the listening E2E: Muesli's muesli-cli or openai-whisper." >&2
+if [ "$WITH_WHISPER" = 1 ]; then
+  uv pip install $UV_OFFLINE --python .venv/bin/python "$WHISPER_REQUIREMENT" > "$proof/whisper-install.log" 2>&1
+fi
+if ! .venv/bin/python -c 'from prc.explainer.listen import find_engine; print(find_engine().name)' > "$proof/recognizer.log" 2>&1; then
+  if [ -n "$UV_OFFLINE" ] || [ "$WITH_WHISPER" = 1 ]; then
+    echo "verify-release.sh needs a speech recognizer to run the listening E2E: Muesli's muesli-cli or openai-whisper." >&2
     exit 2
   fi
   echo "verify-release.sh found no speech recognizer; deselecting the listening E2E rather than skipping it." >&2
   pytest_args+=(-m "not needs_recognizer")
 fi
-uv run $UV_OFFLINE coverage run -m pytest "${pytest_args[@]}" > "$proof/tests.log" 2>&1
-uv run $UV_OFFLINE coverage xml -o "$proof/coverage.xml"
-python3 - "$proof/tests.xml" <<'PY'
+.venv/bin/python -m coverage run -m pytest "${pytest_args[@]}" > "$proof/tests.log" 2>&1
+.venv/bin/python -m coverage xml -o "$proof/coverage.xml"
+python3 - "$proof/tests.xml" "$WITH_WHISPER" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -76,6 +81,10 @@ cases = ET.parse(sys.argv[1]).findall('.//testcase')
 assert cases, 'no tests collected'
 skipped = [case.attrib for case in cases if case.find('skipped') is not None]
 assert not skipped, f'release checks skipped: {skipped}'
+if sys.argv[2] == '1':
+    assert any(
+        case.get('name') == 'test_explain_then_listen_hears_every_code_name' for case in cases
+    ), 'required listening E2E did not run'
 PY
 uv build $UV_OFFLINE --out-dir "$proof/dist" > "$proof/build.log" 2>&1
 if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
@@ -94,6 +103,9 @@ printf 'Verified isolated release copy at %s\n' "$checkout"
 uv venv --python "$checkout/.venv/bin/python" "$proof/wheel-env" > "$proof/wheel-env.log" 2>&1
 uv export --frozen --no-dev --extra video --extra voice --no-hashes --no-emit-project $UV_OFFLINE --output-file "$proof/dist/wheel-requirements.txt" > "$proof/wheel-export.log" 2>&1
 uv pip install $UV_OFFLINE --python "$proof/wheel-env/bin/python" --requirement "$proof/dist/wheel-requirements.txt" "$proof/dist/prc-0.1.0-py3-none-any.whl[video,voice]" > "$proof/wheel-install.log" 2>&1
+if [ "$WITH_WHISPER" = 1 ]; then
+  uv pip install $UV_OFFLINE --python "$proof/wheel-env/bin/python" "$WHISPER_REQUIREMENT" > "$proof/wheel-whisper-install.log" 2>&1
+fi
 mkdir -p "$proof/smoke"
 cd "$proof/smoke"
 if [ -n "${HF_HUB_CACHE:-}" ]; then
@@ -119,10 +131,11 @@ board['scenes'][-1]['say'].append('Start review at `apply_discount` in cart.py, 
 json.dump(board, open(sys.argv[2], 'w'))
 PY
 "$proof/wheel-env/bin/prc" explain --source fixture:shop --board "$proof/board-code-names.json" --voice kokoro --infographic "$checkout/tests/data/infographic/shop-brief.png" --out "$proof/wheel-output" > "$proof/wheel-cli.json" 2> "$proof/wheel-cli.log"
-if "$proof/wheel-env/bin/python" -c 'from prc.explainer.listen import find_engine; find_engine()' > "$proof/wheel-recognizer.log" 2>&1; then
+export PRC_RELEASE_LISTEN=0
+if "$proof/wheel-env/bin/python" -c 'from prc.explainer.listen import find_engine; print(find_engine().name)' > "$proof/wheel-recognizer.log" 2>&1; then
   export PRC_RELEASE_LISTEN=1
-elif [ -n "$UV_OFFLINE" ]; then
-  echo "verify-release.sh --offline needs a speech recognizer to run the listening gate on the installed wheel." >&2
+elif [ -n "$UV_OFFLINE" ] || [ "$WITH_WHISPER" = 1 ]; then
+  echo "verify-release.sh needs a speech recognizer to run the listening gate on the installed wheel." >&2
   exit 2
 else
   echo "verify-release.sh found no speech recognizer; the listening gate on the installed wheel is not run here." >&2

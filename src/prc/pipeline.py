@@ -503,7 +503,7 @@ def load_map_dict(
     return live_dict, live_dict, change_map, repo
 
 
-def _publish_explain(work: Path, out: Path) -> None:
+def _publish_explain(work: Path, out: Path, *, failed_gate: bool = False) -> Path:
     lock = out.parent / f".{out.name}.lock"
     lock.mkdir()
     backup: Path | None = None
@@ -511,6 +511,20 @@ def _publish_explain(work: Path, out: Path) -> None:
     try:
         if out.is_symlink() or (out.exists() and not out.is_dir()):
             raise RuntimeError(f"Explain output must be a real directory: {out}")
+        if failed_gate and out.exists():
+            evidence = Path(tempfile.mkdtemp(prefix=f"{out.name}-failed-", dir=out.parent))
+            try:
+                record = work / "run.json"
+                run = json.loads(record.read_text())
+                for key in ("doc", "card", "comment"):
+                    if run[key] is not None:
+                        run[key] = str(evidence / Path(run[key]).name)
+                record.write_text(json.dumps(run, indent=2, sort_keys=True))
+                work.rename(evidence)
+            except (OSError, ValueError):
+                evidence.rmdir()
+                raise
+            return evidence
         backup = Path(tempfile.mkdtemp(prefix=".explain-backup-", dir=out.parent))
         previous = backup / "previous"
         if out.exists():
@@ -537,6 +551,7 @@ def _publish_explain(work: Path, out: Path) -> None:
             lock.rmdir()
         except OSError as error:
             print(f"warning: lock cleanup failed at {lock}: {error}", file=sys.stderr)
+    return out
 
 
 def run_explain(
@@ -721,15 +736,16 @@ def run_explain(
         run_json = out_dir / "run.json"
         (work / "run.json").write_text(json.dumps(run, indent=2, sort_keys=True))
 
-        _publish_explain(work, out_dir)
+        failed_gate = board is not None and published_path is None
+        evidence = _publish_explain(work, out_dir, failed_gate=failed_gate)
 
-        if board is not None and published_path is None:
+        if failed_gate:
             raise InfographicMissingError(
                 "prc explain: no gated infographic published (status: " + info_status + "). "
                 "Generate one candidate with the baoyu-infographic technical profile from "
-                + str(out_dir / "infographic" / "brief.json")
+                + str(evidence / "infographic" / "brief.json")
                 + " and re-run with --infographic <png>; evidence in "
-                + str(out_dir / "infographic" / "check.json")
+                + str(evidence / "infographic" / "check.json")
                 + ". The build fails instead of publishing the card fallback."
             )
 

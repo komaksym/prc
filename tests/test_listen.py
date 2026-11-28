@@ -12,7 +12,7 @@ import pytest
 
 from prc.explainer import listen
 from prc.explainer.listen import ListenError, check_tokens, find_engine
-from prc.explainer.voice import available
+from prc.explainer.voice import Backend, VoiceError, available
 
 SHOP_BOARD = Path(__file__).resolve().parent / "data" / "boards" / "shop.json"
 SHOP_INFOGRAPHIC = Path(__file__).resolve().parent / "data" / "infographic" / "shop-brief.png"
@@ -71,6 +71,39 @@ def test_no_engine_fails_with_install_hint(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(ListenError, match="Muesli") as error:
         find_engine("auto")
     assert "openai-whisper" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "heard", ["apply discount code", "apply_discount_code", "ApplyDiscountCode"]
+)
+def test_longer_name_cannot_satisfy_shorter_name(heard: str) -> None:
+    checks = check_tokens(_board("Call apply_discount and apply_discount_code."), heard)
+    assert [(c.token, c.heard) for c in checks] == [
+        ("apply_discount", 0),
+        ("apply_discount_code", 1),
+    ]
+
+
+def test_equal_pronunciations_need_distinct_occurrences() -> None:
+    board = _board("Call apply_discount and ApplyDiscount.")
+    assert sum(c.heard for c in check_tokens(board, "Call apply discount.")) == 1
+    assert all(c.ok for c in check_tokens(board, "Apply discount. Apply discount."))
+
+
+def test_missing_recorded_backend_is_a_cli_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from prc.cli import main
+
+    def missing(name: str) -> Backend:
+        raise VoiceError(f"{name} is unavailable")
+
+    (tmp_path / "run.json").write_text('{"voice":"kokoro"}')
+    (tmp_path / "narration.wav").touch()
+    monkeypatch.setattr(listen, "select", missing)
+    monkeypatch.setattr(listen, "find_engine", lambda choice: object())
+    assert main(["listen", str(tmp_path)]) != 0
+    assert "kokoro is unavailable" in capsys.readouterr().err
 
 
 @pytest.mark.needs_recognizer

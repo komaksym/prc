@@ -6,7 +6,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "rebuild_acceptance.py"
 
 
 def test_rebuild_records_current_outputs_with_relative_cli_and_wheel(tmp_path: Path) -> None:
@@ -76,3 +79,71 @@ def test_rebuild_records_current_outputs_with_relative_cli_and_wheel(tmp_path: P
             identity["output_hashes"][name] == hashlib.sha256((out / name).read_bytes()).hexdigest()
         )
     assert (case.parent / "before-previous/demo/output/map.html").read_text() == "previous render"
+
+
+@pytest.mark.parametrize("mode", ["missing-candidates", "failed-render", "success"])
+def test_rebuild_resolves_and_preserves_previous_output(tmp_path: Path, mode: str) -> None:
+    case = tmp_path / "acceptance" / "case"
+    case.mkdir(parents=True)
+    cwd = tmp_path / "recorded-cwd"
+    out = cwd / "output"
+    out.mkdir(parents=True)
+    (out / "map.json").write_text("previous")
+    identity = case / "render-identity.json"
+    identity.write_text(
+        json.dumps(
+            {
+                "cwd": str(cwd),
+                "out": "output",
+                "command": ["original-prc", "explain"],
+                "output_hashes": {"map.json": "old"},
+            }
+        )
+    )
+    old_identity = identity.read_bytes()
+    (case / "cli.json").write_text("previous")
+    wheel = tmp_path / "prc.whl"
+    wheel.write_bytes(b"wheel fixture")
+    binary = tmp_path / "prc"
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "if sys.argv[1] == 'explain':\n"
+        "    out = Path('output')\n"
+        "    out.mkdir(exist_ok=True)\n"
+        "    (out / 'map.json').write_text('new')\n"
+        f"    sys.exit(2) if {mode == 'failed-render'} else None\n"
+        '    print(\'{"out": "output"}\')\n'
+    )
+    binary.chmod(0o755)
+    args = [
+        sys.executable,
+        str(SCRIPT),
+        str(case.parent),
+        "--prc",
+        str(binary),
+        "--wheel",
+        str(wheel),
+        "--commit",
+        "fixture",
+        "--before",
+        "test",
+        "case",
+    ]
+    if mode == "missing-candidates":
+        args += ["--candidates", str(tmp_path / "empty")]
+    result = subprocess.run(args, cwd=tmp_path, capture_output=True, text=True)
+    backup = case.parent / "before-test" / "case"
+    if mode == "success":
+        assert result.returncode == 0, result.stderr
+        assert (backup / "output" / "map.json").read_text() == "previous"
+        assert (out / "map.json").read_text() == "new"
+        updated = json.loads(identity.read_bytes())
+        assert updated["out"] == str(out)
+        assert updated["prc_binary_sha256"] == hashlib.sha256(binary.read_bytes()).hexdigest()
+    else:
+        assert result.returncode == 1, result.stderr
+        assert (out / "map.json").read_text() == "previous"
+        assert identity.read_bytes() == old_identity
+        assert (case / "cli.json").read_text() == "previous"

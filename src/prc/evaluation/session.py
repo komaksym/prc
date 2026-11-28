@@ -209,15 +209,17 @@ class StudySession:
 
         return self._public_active(trial, 0.0)
 
-    def save_answers(
-        self, answers: dict[str, str], confidence: dict[str, float], trial_id: str
-    ) -> None:
+    def save_answers(self, answers: object, confidence: object, trial_id: str) -> None:
         self._sweep_deadline()
         active_id = self.state.get("active_trial")
         if active_id is None:
             raise SessionError("no active trial to save into")
         if trial_id != active_id:
             raise SessionError("stale reading request")
+        if not isinstance(answers, dict):
+            raise SessionError("answers must be an object")
+        if not isinstance(confidence, dict):
+            raise SessionError("confidence must be an object")
         trial = self._trial(active_id)
         questions = self._questions(trial)
         qids = {q["qid"] for q in questions}
@@ -264,8 +266,8 @@ class StudySession:
         exposure = report.get("cross_tool_exposure")
         if not isinstance(exposure, dict) or not isinstance(exposure.get("saw_other_aid"), bool):
             raise SessionError("cross-tool exposure report is required at completion")
-        if "answers" in report:
-            self.save_answers(report["answers"], report.get("confidence", {}), active_id)
+        if "answers" in report or "confidence" in report:
+            self.save_answers(report.get("answers", {}), report.get("confidence", {}), active_id)
         trial = self._trial(active_id)
         trial["cross_exposure_submit"] = report.get("cross_tool_exposure")
         trial["state"] = outcome
@@ -357,6 +359,7 @@ class StudySession:
         return self.study_dir / "snapshots" / trial["snapshot_id"], aid
 
     def preview(self) -> dict[str, Any]:
+        self._sweep_deadline()
         if self.state.get("active_trial") is not None:
             raise SessionError(
                 "a reading is already active; submit or abort it before preparing another"
@@ -444,14 +447,21 @@ def serve(study_dir: Path, port: int = 0) -> tuple[HTTPServer, str]:
         def _kv(self, method: str) -> StudySession:
             return current
 
-        def _origin_ok(self) -> bool:
-            origin = self.headers.get("Origin")
-            host = self.headers.get("Host")
+        def _loopback_host(self) -> str:
+            return f"127.0.0.1:{cast(HTTPServer, self.server).server_port}"
 
-            expected = f"127.0.0.1:{cast(HTTPServer, self.server).server_port}"
-            return origin == f"http://{expected}" and host == expected
+        def _host_ok(self) -> bool:
+            return self.headers.get_all("Host") == [self._loopback_host()]
+
+        def _origin_ok(self) -> bool:
+            return (
+                self._host_ok() and self.headers.get("Origin") == f"http://{self._loopback_host()}"
+            )
 
         def do_GET(self) -> None:  # noqa: N802
+            if not self._host_ok():
+                self._json(403, {"error": "unexpected Host header"})
+                return
             with request_lock:
                 try:
                     self._get()
@@ -492,8 +502,8 @@ def serve(study_dir: Path, port: int = 0) -> tuple[HTTPServer, str]:
             if path == "/api/answers":
                 payload = self._read_body()
                 s.save_answers(
-                    payload.get("answers") or {},
-                    payload.get("confidence") or {},
+                    payload.get("answers", {}),
+                    payload.get("confidence", {}),
                     str(payload.get("trial_id", "")),
                 )
                 self._json(200, s.public_state())

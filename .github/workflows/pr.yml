@@ -55,6 +55,8 @@ jobs:
           wheel=("$RUNNER_TEMP"/prc-ci-wheel/prc-*.whl)
           uv pip install --python "$RUNNER_TEMP/prc-ci-cache/bin/python" --constraint "$RUNNER_TEMP/prc-ci-constraints.txt" "${wheel[0]}[video]"
       - name: Run isolated release verification
+        env:
+          PRC_VERIFY_WITH_WHISPER: "1"
         run: bash scripts/verify-release.sh
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac

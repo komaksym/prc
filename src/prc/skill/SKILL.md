@@ -157,9 +157,12 @@ prc explain --source https://github.com/<owner>/<repo>/pull/<N> --board board.js
 
 Add `--map <stored map.json>` when step 1 needed it. Pass `--out` as an
 absolute path: a relative one currently crashes the renderer before the
-first frame. A failed check stops the render with exit 2 and one line per
-error: go back to step 5.
-On success the command prints the `out` folder with the five product outputs
+first frame. If board validation reports errors, go back to step 5.
+This first render writes the evidence bundle and exits 2 when it reports
+`no gated infographic published`. That message means the board passed validation
+and the infographic gate still needs a passing candidate. Use the bundle for
+steps 8 and 9, then rerun with `--infographic` in step 10.
+When a candidate passes, the command prints the `out` folder with the product outputs
 (`map.html`, `video.mp4`, `doc.html`, `card.png`, `comment.md`) plus evidence
 (`map.json`, `board.json`, `run.json`).
 
@@ -224,11 +227,11 @@ Each relation joins two node lines. PRC publishes an image only when all
 four OCR modes succeed, their readings cover every brief line, and no
 unexcused foreign word appears at confidence 70 or more.
 Every related node pair must also have connecting ink.
-A brief without relations returns `flat` after passing word checks and cannot publish an infographic.
+A brief without relations can pass on its word checks alone. Draw only the relations in the brief.
 
 Keep prompt files and candidate images outside the explain output folder,
 for example in `<out-root>/<slug>-infographic/`. Each explain run
-replaces the whole output folder, so anything written inside it is lost.
+replaces the whole output folder on success, so keep inputs outside it.
 Save the prompt file before generating, then generate one candidate at a
 time with the baoyu-infographic technical profile from the brief
 (structural-breakdown layout, technical-schematic style, 16:9, English).
@@ -259,20 +262,20 @@ modes and failed modes, and connecting-ink evidence for each relation.
 PRC checks and hashes an unchanged copy of each
 candidate. On a pass the comment
 embeds `infographic.png` and the walkthrough shows it at the top. The card
-stays in the bundle as the fallback.
+serves as a separate preview.
 
 On a failure, read `infographic/check.json` first. It names the words OCR
 read that the brief does not hold and the lines OCR could not confirm.
-A `flat` verdict means the word checks passed but the brief has no relations
-or a required connection is missing. The `relations` rows identify missing connections.
-For a relation-free brief, keep the card as the fallback. Board edits cannot invent code relations.
+A `flat` verdict means the word checks passed but a required connection is
+missing. The `relations` rows identify missing connections.
+If an earlier build exists, read the diagnostics from the failed-attempt folder named by the CLI.
 Change the next prompt to fix exactly those, for example by drawing an
 unconfirmed line larger and away from icons, or by drawing the missing
 arrow straight from one box to the other. Redraw from a new prompt
 file, at most two times. Never
 paint over text in an image editor: a redraw is a fresh generation from an
-updated prompt. After that the card stays as the fallback, and the run
-records the failed status.
+updated prompt. If all attempts fail, report the exit status and cite the
+gate evidence.
 
 Read the selected drawing by eye before presenting it. OCR can miss faint text.
 Matching has no generic edit-distance tolerance. Prose permits only the explicit I/l glyph confusion after case normalization.

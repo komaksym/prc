@@ -15,14 +15,14 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from prc.explainer.check import scripted
 from prc.explainer.speech import code_tokens, heard_as, speakable
-from prc.explainer.voice import Backend, select
+from prc.explainer.voice import Backend, VoiceError, select
 
 MUESLI_APP_CLI = Path("/Applications/Muesli.app/Contents/MacOS/muesli-cli")
 INSTALL_HINT = "Install Muesli (it ships muesli-cli) or run `pip install openai-whisper`."
@@ -84,20 +84,47 @@ class TokenCheck:
         return self.heard >= self.said
 
 
-def compact(text: str) -> str:
-    """Letters and digits only, with spelled numbers as digits and "dot" dropped."""
-    words = re.findall(r"[a-z0-9]+", text.lower())
-    return "".join(NUMBERS.get(w, w) for w in words if w != "dot")
+def _words(text: str) -> list[str]:
+    """Normalize spelling while keeping the edges of each written word."""
+    words = (w.replace("_", "") for w in re.findall(r"[a-z0-9_]+", text.lower()))
+    return [NUMBERS.get(w, w) for w in words if w and w != "dot"]
 
 
 def check_tokens(board: dict[str, Any], transcript: str) -> list[TokenCheck]:
     said = Counter(t for s in board["scenes"] for line in scripted(s) for t in code_tokens(line))
-    heard = compact(transcript)
-    checks = []
-    for token, count in said.items():
-        expect = compact(heard_as(token))
-        checks.append(TokenCheck(token, expect, count, heard.count(expect)))
-    return checks
+    expected = {token: "".join(_words(heard_as(token))) for token in said}
+    aliases: dict[str, list[str]] = defaultdict(list)
+    for token, spelling in expected.items():
+        aliases[spelling].append(token)
+
+    words = _words(transcript)
+    # Only whole words can start or end an occurrence. Claim longer spans
+    # first so nested identifiers cannot reuse part of the same occurrence.
+    limit = max(map(len, aliases), default=0)
+    candidates = []
+    for start in range(len(words)):
+        spelling = ""
+        for end in range(start, len(words)):
+            spelling += words[end]
+            if len(spelling) > limit:
+                break
+            if spelling in aliases:
+                candidates.append((-len(spelling), start, end + 1, spelling))
+
+    heard: Counter[str] = Counter()
+    used: set[int] = set()
+    for _, start, end, spelling in sorted(candidates):
+        span = range(start, end)
+        if used.intersection(span):
+            continue
+        used.update(span)
+        for token in aliases[spelling]:
+            if heard[token] < said[token]:
+                heard[token] += 1
+                break
+    return [
+        TokenCheck(token, expected[token], count, heard[token]) for token, count in said.items()
+    ]
 
 
 def _muesli_cli() -> Path | None:
@@ -194,9 +221,13 @@ def listen(folder: Path, choice: str = "auto") -> dict[str, Any]:
     if not narration.is_file() or run.get("voice") == "none":
         raise ListenError(f"{folder} has no narration audio to check.")
     engine = find_engine(choice)
+    try:
+        voice = select(run["voice"])
+    except VoiceError as error:
+        raise ListenError(str(error)) from error
     controls = folder / "listening"
     controls.mkdir(exist_ok=True)
-    calibration = calibrate(engine, select(run["voice"]), controls)
+    calibration = calibrate(engine, voice, controls)
     transcript = engine.transcribe(narration)
     checks = check_tokens(json.loads((folder / "board.json").read_text()), transcript)
     report = {
