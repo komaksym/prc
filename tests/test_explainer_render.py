@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import types
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,47 @@ from prc.model import PrRef
 from prc.pipeline import explain_slug
 
 DATA = Path(__file__).resolve().parent / "data" / "explainer"
+
+
+def test_diff_notes_stay_clear_of_code_during_row_reveal(tmp_path: Path) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    assets = files("prc.explainer") / "assets"
+    with playwright.sync_playwright() as driver, driver.chromium.launch(headless=True) as browser:
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        page.set_content('<div id="root"></div>')
+        page.add_style_tag(content=(assets / "engine.css").read_text())
+        page.add_script_tag(content=(assets / "engine.js").read_text())
+        page.evaluate("""() => {
+            const row = (ref, num, op, text) => ({
+                ref, num, op, tokens: [{text}], motion: {reveal: [1, 2], enter: [0, 0.1]},
+            });
+            const note = text => ({do: 'note', line: 'here', t: 0.5, text});
+            window.seek = prcMount(document.getElementById('root'), {
+                header: 'Diff notes', duration: 6, scenes: [{
+                    type: 'diff', file: 'notes.py', start: 0, end: 6, fade: [5, 1],
+                    sentences: [], layout: {font: 28, row_height: 44, top: 100},
+                    rows: [row('here', 1, '+', 'x'.repeat(55)), row('next', 2, ' ', 'next()')],
+                    cues: [note('Inline note'), note('Moved note ' + 'm'.repeat(38))],
+                }],
+            }, 0);
+        }""")
+        page.evaluate("seek(2.2)")
+        page.screenshot(path=str(tmp_path / "notes-revealing.png"))
+        inline = page.get_by_text("Inline note", exact=True)
+        moved = page.locator(".dnote[data-moved]")
+        row, next_row = (page.locator(".drow").nth(i) for i in range(2))
+        assert inline.count() == moved.count() == 1
+        assert float(moved.evaluate("el => el.style.opacity")) == 0
+
+        page.evaluate("seek(3.1)")
+        page.screenshot(path=str(tmp_path / "notes-revealed.png"))
+        assert float(moved.evaluate("el => el.style.opacity")) == 1
+        inline_box, row_box = inline.bounding_box(), row.bounding_box()
+        moved_box, next_box = moved.bounding_box(), next_row.bounding_box()
+        assert inline_box and row_box and moved_box and next_box
+        assert inline_box["y"] + inline_box["height"] / 2 == pytest.approx(row_box["y"] + 22)
+        assert row_box["y"] + 44 <= moved_box["y"]
+        assert moved_box["y"] + moved_box["height"] <= next_box["y"]
 
 
 def test_none_needs_no_kokoro(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,6 +241,7 @@ def test_hostile_text_cannot_break_the_page(tmp_path: Path) -> None:
                 "type": "outro",
                 "l1": "First line with </script> in it.",
                 "l2": "Second line.",
+                "fine": "Small print.",
                 "say": ["Closing out."],
                 "cues": [
                     {"at": [0, 0.0], "do": "l1"},

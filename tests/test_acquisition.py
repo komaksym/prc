@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from pathlib import Path
+
+import pytest
 
 from prc.capture import capture_bundle
-from prc.fixture_source import FixtureSource
+from prc.fixture_source import Entry, FixtureSource, build_source
 from prc.identity import canonical_json, content_id
 from prc.model import PrRef
 from prc.snapshot import build_basis, build_snapshot
@@ -34,6 +37,37 @@ def test_stable_capture_and_inventory_is_exhaustive(make_source: Make, clock: Fa
     assert bundle.consistency == "stable" and bundle.attempts == 1
     paths = {item.path for item in acquisition.inventory.items}
     assert paths == {"src/app.py", "src/retry.py", "tests/test_app.py", "README.md"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_inventory_counts_file_and_directory_replacements(
+    tmp_path: Path, clock: FakeClock, reverse: bool
+) -> None:
+    file: dict[str, Entry] = {"docs": ("100644", b"one line\n")}
+    directory: dict[str, Entry] = {"docs/guide.md": ("100644", b"first\nsecond\n")}
+    base, head = (directory, file) if reverse else (file, directory)
+    metadata = {
+        "title": "Replace tree entry",
+        "body": "",
+        "author": "fixture",
+        "draft": False,
+        "agent_authored": False,
+    }
+    source, ref = build_source(
+        tmp_path / "replacement.git", base, head, metadata, lambda *_: [], {}, None
+    )
+
+    _, acquisition = acquire(source, ref, clock)
+
+    counts = {
+        item.path: (item.added_lines, item.removed_lines) for item in acquisition.inventory.items
+    }
+    expected = (
+        {"docs": (1, 0), "docs/guide.md": (0, 2)}
+        if reverse
+        else {"docs": (0, 1), "docs/guide.md": (2, 0)}
+    )
+    assert counts == expected
 
 
 def test_opaque_surfaces_stay_explicit(make_source: Make, clock: FakeClock) -> None:

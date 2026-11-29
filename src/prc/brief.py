@@ -99,6 +99,10 @@ _LOCKFILE = r"(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock
 _MANIFEST = r"(^|/)(package\.json|pyproject\.toml|requirements[^/]*\.txt|Pipfile|Gemfile|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|composer\.json|setup\.py|setup\.cfg)$"
 _DOCKER = r"(^|/)(Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|\.dockerignore)$"
 _CI = r"(^|/)(\.gitlab-ci\.yml|\.circleci/|Jenkinsfile|azure-pipelines\.yml|\.travis\.yml|tox\.ini)"
+_TEST_PATH = _path(
+    r"(^|/)(tests?|__tests__|spec|specs|testdata|__mocks__|__fixtures__|e2e|\.puppeteer|cypress|playwright)/|(^|/)(test_|e2e_)[^/]*$|_tests?\.[a-z]+$"
+    r"|\.(test|spec)\.[a-z]+$|(^|/)conftest\.py$|Tests?\.(java|kt|cs)$"
+)
 
 KIND_RULES: tuple[Rule, ...] = (
     (lambda delta: delta.opaque, "opaque"),
@@ -110,13 +114,7 @@ KIND_RULES: tuple[Rule, ...] = (
         ),
         "generated",
     ),
-    (
-        _path(
-            r"(^|/)(tests?|__tests__|spec|specs|testdata|__mocks__|__fixtures__)/|(^|/)(test_|e2e_)[^/]*$|_tests?\.[a-z]+$"
-            r"|\.(test|spec)\.[a-z]+$|(^|/)conftest\.py$|Tests?\.(java|kt|cs)$"
-        ),
-        "test",
-    ),
+    (_TEST_PATH, "test"),
     (
         _path(
             r"^\.github/|"
@@ -161,6 +159,8 @@ SENSITIVE_RULES: tuple[SensitiveRule, ...] = tuple(
         (r"^\.github/workflows/", "CI workflow", False),
         (r"^\.github/", "repository automation config", False),
         (_MANIFEST, "dependency manifest", True),
+        (_LOCKFILE, "dependency lockfile", False),
+        (r"(^|/)(\.yarn/patches|patches)/.*\.patch$", "dependency patch", False),
         (
             _DOCKER + r"|\.tfvars?$|\.tf$|(^|/)(k8s|kubernetes|helm|terraform|infra)/",
             "Docker or infrastructure",
@@ -459,7 +459,9 @@ def _mismatches(
 ) -> tuple[Mismatch, ...]:  # fmt: skip
     found: dict[tuple[str, str], Mismatch] = {}
     failed = tuple(check.name for check in checks if check.state == "failed")
-    has_tests = any(file.kind == "test" for file in files)
+    has_tests = any(file.kind == "test" for file in files) or any(
+        delta.opaque and _TEST_PATH(delta) for delta in deltas
+    )
     opaque = any(delta.opaque for delta in deltas)
 
     def add(unit: Unit, kind: MismatchKind, fact: Fact, subjects: tuple[str, ...] = ()) -> None:

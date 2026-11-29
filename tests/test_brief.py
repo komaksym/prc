@@ -530,6 +530,14 @@ def test_size_line_counts_files_that_could_not_be_inspected() -> None:
     assert "2 files could not be inspected." in two
 
 
+def test_opaque_test_fixture_stays_visible_without_a_missing_tests_warning() -> None:
+    brief = make("Adds a regression test", Delta("tests/fixtures/record.bin", True, 0, 0))
+
+    assert [file.kind for file in brief.files] == ["opaque"]
+    assert "1 file could not be inspected." in render_brief(brief)
+    assert brief.mismatches == ()
+
+
 @pytest.mark.parametrize(
     "path",
     [

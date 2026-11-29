@@ -22,10 +22,16 @@ video = [
 ]
 voice = [
     "kokoro==0.9.4; python_version < '3.13'",
+    # Kokoro leaves transformers unpinned. Without this floor the lock picks
+    # transformers 4.12.2, whose tokenizers has no Python 3.12 wheel.
+    "transformers>=4.40,<5; python_version < '3.13'",
     "soundfile==0.14.0",
 ]
 
 [dependency-groups]
+voice-model = [
+    "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl ; python_version < '3.13'",
+]
 dev = [
     "coverage[toml]>=7",
     "pytest>=8",
@@ -65,6 +71,9 @@ exclude = ["tests/data/"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = ["data"]
+markers = [
+    "needs_recognizer: needs a local speech recognizer (Muesli or openai-whisper) to transcribe",
+]
 
 [tool.coverage.run]
 source = ["src/prc"]
