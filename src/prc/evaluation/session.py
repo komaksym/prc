@@ -24,6 +24,10 @@ class SessionError(RuntimeError):
 
 
 DEADLINE_SECONDS = 1200.0
+_DRAFT_CONFLICT = (
+    "A field you edited changed in another tab. Copy your pending edits, "
+    "then reload and compare them with the saved values before submitting."
+)
 _ALLOWED_SUFFIXES = frozenset(
     {
         ".html",
@@ -234,10 +238,18 @@ class StudySession:
             raise SessionError("no active trial to save into")
         if trial_id != active_id:
             raise SessionError("stale reading request")
-        self._apply_answers(
-            self._trial(active_id), answers, confidence, exposure, exposure_changes, draft
+        conflicted = self._apply_answers(
+            self._trial(active_id),
+            answers,
+            confidence,
+            exposure,
+            exposure_changes,
+            draft,
+            allow_conflicts=True,
         )
         self.persist()
+        if conflicted:
+            raise SessionError(_DRAFT_CONFLICT)
 
     def _apply_answers(
         self,
@@ -247,7 +259,9 @@ class StudySession:
         exposure: object,
         exposure_changes: object,
         draft: object,
-    ) -> None:
+        *,
+        allow_conflicts: bool = False,
+    ) -> bool:
         if not isinstance(answers, dict):
             raise SessionError("answers must be an object")
         if not isinstance(confidence, dict):
@@ -297,25 +311,32 @@ class StudySession:
             ("confidence", confidence, trial["confidence"]),
             ("exposure_changes", exposure_fields, self._merge_exposure(trial, {})),
         )
-        self._record_draft_fields(trial, draft, groups)
-        if exposure is not None:
-            trial["cross_exposure_draft"] = {
-                "saw_other_aid": exposure["saw_other_aid"],
-                "note": exposure.get("note", ""),
-            }
-        trial["answers"].update(answers)
-        for qid, value in confidence.items():
+        updates, conflicted = self._draft_field_updates(trial, draft, groups)
+        if conflicted and not allow_conflicts:
+            raise SessionError(_DRAFT_CONFLICT)
+        for group, fields in updates.items():
+            trial.setdefault("draft_fields", {}).setdefault(group, {}).update(fields)
+        accepted_exposure = {
+            field: exposure_fields[field] for field in updates.get("exposure_changes", {})
+        }
+        if accepted_exposure:
+            trial["cross_exposure_draft"] = self._merge_exposure(trial, accepted_exposure)
+        for qid in updates.get("answers", {}):
+            trial["answers"][qid] = answers[qid]
+        for qid in updates.get("confidence", {}):
+            value = confidence[qid]
             if value is None:
                 trial["confidence"].pop(qid, None)
             else:
                 trial["confidence"][qid] = value
+        return conflicted
 
     @staticmethod
-    def _record_draft_fields(
+    def _draft_field_updates(
         trial: dict[str, Any],
         draft: object,
         groups: tuple[tuple[str, dict[str, Any], dict[str, Any]], ...],
-    ) -> None:
+    ) -> tuple[dict[str, dict[str, Any]], bool]:
         operation = None
         predecessors: set[str] = set()
         if draft is not None:
@@ -336,6 +357,7 @@ class StudySession:
             predecessors = set(prior)
         records = trial.get("draft_fields", {})
         updates: dict[str, dict[str, Any]] = {}
+        conflicted = False
         for group, changes, saved in groups:
             base = draft["base"].get(group) if isinstance(draft, dict) else None
             if operation is not None and (
@@ -357,17 +379,14 @@ class StudySession:
                         continue
                     own_predecessor = same_base and last_operation in predecessors
                     if last_operation == operation or (observed != version and not own_predecessor):
-                        raise SessionError(
-                            "A field you edited changed in another tab. Copy your pending edits, "
-                            "then reload and compare them with the saved values before submitting."
-                        )
+                        conflicted = True
+                        continue
                 updates.setdefault(group, {})[field] = {
                     "version": version + 1,
                     "operation": operation,
                     "base": observed,
                 }
-        for group, fields in updates.items():
-            trial.setdefault("draft_fields", {}).setdefault(group, {}).update(fields)
+        return updates, conflicted
 
     @staticmethod
     def _merge_exposure(trial: dict[str, Any], changes: object) -> dict[str, Any]:

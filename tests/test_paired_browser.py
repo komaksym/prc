@@ -74,7 +74,8 @@ def test_stale_tab_saves_and_submits_only_its_edits(make_paired: Any, tmp_path: 
 
 
 @pytest.mark.parametrize(
-    "failure", ["rejected", "response_lost", "superseded_after_loss", "restored_after_loss"]
+    "failure",
+    ["rejected", "disjoint_retry", "response_lost", "superseded_after_loss", "restored_after_loss"],
 )
 def test_failed_draft_retry_respects_newer_answers(
     make_paired: Any, tmp_path: Path, failure: str
@@ -92,6 +93,7 @@ def test_failed_draft_retry_respects_newer_answers(
             old.locator("#prepare").click()
             old.locator("#start").click()
             restored = failure == "restored_after_loss"
+            disjoint_retry = failure == "disjoint_retry"
             original = "Original answer" if restored else ""
             if restored:
                 old.locator("#answer-q2").fill(original)
@@ -106,7 +108,7 @@ def test_failed_draft_retry_respects_newer_answers(
                 payload = route.request.post_data_json
                 assert isinstance(payload, dict)
                 attempted.update(payload)
-                if failure != "rejected":
+                if failure not in {"rejected", "disjoint_retry"}:
                     assert route.fetch().ok
                     route.abort()
                 else:
@@ -152,10 +154,11 @@ def test_failed_draft_retry_respects_newer_answers(
                     newer.reload()
                     assert newer.locator("#answer-q2").input_value() == "Unacknowledged answer"
                 newest = original if restored else "Newer saved answer"
-                newer.locator("#answer-q2").fill(newest)
+                conflicted_qid, independent_qid = ("q3", "q2") if disjoint_retry else ("q2", "q3")
+                newer.locator(f"#answer-{conflicted_qid}").fill(newest)
                 newer.get_by_text("Saved", exact=True).wait_for()
                 with old.expect_response("**/api/answers") as autosave:
-                    old.locator("#answer-q3").fill("Unrelated pending answer")
+                    old.locator("#answer-q3").fill("Second pending answer")
                 assert autosave.value.status == 409
                 with old.expect_response("**/api/submit") as submit_retry:
                     old.locator("#submit").click()
@@ -165,23 +168,35 @@ def test_failed_draft_retry_respects_newer_answers(
                 assert submit_retry.value.request.post_data_json == stale_payload
                 assert stale_payload["answers"] == {
                     "q2": "Unacknowledged answer",
-                    "q3": "Unrelated pending answer",
+                    "q3": "Second pending answer",
                 }
                 old.get_by_text("Copy your pending edits", exact=False).wait_for()
                 assert old.locator("#answer-q2").input_value() == "Unacknowledged answer"
-                assert old.locator("#answer-q3").input_value() == "Unrelated pending answer"
+                assert old.locator("#answer-q3").input_value() == "Second pending answer"
+                old.screenshot(path=tmp_path / f"{failure}-conflict.png")
+                old.reload()
+                independent = stale_payload["answers"][independent_qid]
+                assert old.locator(f"#answer-{independent_qid}").input_value() == independent
+                assert old.locator(f"#answer-{conflicted_qid}").input_value() == newest
+                old.screenshot(path=tmp_path / f"{failure}-resumed.png")
                 saved = json.loads(path.read_text())
                 assert saved["active_trial"] == trial_id
-                assert saved["trials"][trial_id]["answers"] == {"q2": newest}
-                old.screenshot(path=tmp_path / f"{failure}-conflict.png")
+                trial = saved["trials"][trial_id]
+                assert trial["answers"] == {conflicted_qid: newest, independent_qid: independent}
+                replay = old.request.post(
+                    url + "/api/answers", data=stale_payload, headers={"Origin": url}
+                )
+                assert replay.status == 409
+                assert json.loads(path.read_text())["trials"][trial_id] == trial
             browser.close()
     finally:
         httpd.shutdown()
         httpd.server_close()
 
 
-def test_conflicting_submit_does_not_save_superseded_draft(
-    make_paired: Any, tmp_path: Path
+@pytest.mark.parametrize("action", ["submit", "abort"])
+def test_conflicting_completion_does_not_save_superseded_draft(
+    make_paired: Any, tmp_path: Path, action: str
 ) -> None:
     fixture = make_paired(pairs=1)
     kit.prepare_study(fixture.manifest, fixture.study)
@@ -209,11 +224,11 @@ def test_conflicting_submit_does_not_save_superseded_draft(
 
             page.locator("#answer-q2").fill("Corrected answer")
             page.locator("#answer-q3").fill("Conflicting answer")
-            with page.expect_response("**/api/submit") as submitted:
-                page.locator("#submit").click()
+            with page.expect_response(f"**/api/{action}") as submitted:
+                page.locator(f"#{action}").click()
             assert submitted.value.status == 409
             page.get_by_text("Copy your pending edits", exact=False).wait_for()
-            page.screenshot(path=tmp_path / "failed-submit.png")
+            page.screenshot(path=tmp_path / f"failed-{action}.png")
             assert page.locator("#answer-q2").input_value() == "Corrected answer"
             saved = json.loads((fixture.study / "session.json").read_text())
             assert saved["trials"][saved["active_trial"]]["answers"] == {"q3": "Other tab answer"}
