@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -39,6 +40,10 @@ DEFAULT_PIDFILE = DEFAULT_RECORD_DIR / "study-hub.pid"
 DEFAULT_BROWSER_CACHE = ROOT / "artifacts" / "release" / "browser-cache"
 FORBIDDEN_SUBSTR = "paired-study/private"
 PREPARE_LABEL = "Prepare next reading"
+
+
+class ProcessIdentityTimeout(Exception):
+    pass
 
 
 def _die(message: str, code: int = 1) -> None:
@@ -70,8 +75,8 @@ def _process_start(pid: int, command: list[str]) -> str | None:
             env={**os.environ, "LC_ALL": "C"},
             timeout=1.0,
         )
-    except subprocess.TimeoutExpired:
-        return None
+    except subprocess.TimeoutExpired as err:
+        raise ProcessIdentityTimeout from err
     fields = result.stdout.strip().split(maxsplit=6)
     if result.returncode or len(fields) != 7 or fields[0].startswith("Z"):
         return None
@@ -94,7 +99,10 @@ def _process_start(pid: int, command: list[str]) -> str | None:
 def _wait_for_process_start(proc: subprocess.Popen[bytes], command: list[str]) -> str | None:
     deadline = time.monotonic() + 2.0
     while proc.poll() is None and time.monotonic() < deadline:
-        started = _process_start(proc.pid, command)
+        try:
+            started = _process_start(proc.pid, command)
+        except ProcessIdentityTimeout:
+            continue
         if started is not None:
             return started
         time.sleep(0.05)
@@ -151,7 +159,7 @@ def _read_pidfile(path: Path) -> dict[str, Any] | None:
 
 def _write_pidfile(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
 
@@ -239,14 +247,27 @@ def main() -> int:
     args = _build_parser().parse_args()
     pidfile = Path(args.pidfile)
     if not pidfile.is_absolute():
-        pidfile = (ROOT / pidfile).resolve()
+        pidfile = ROOT / pidfile
+    pidfile = pidfile.resolve()
     record_dir = Path(args.record_dir)
     if not record_dir.is_absolute():
         record_dir = (ROOT / record_dir).resolve()
     record_dir.mkdir(parents=True, exist_ok=True)
 
-    if args.stop:
-        return _stop_pidfile(pidfile)
+    pidfile.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the lock inode in place across pidfile replacements and removals.
+    with pidfile.with_name(pidfile.name + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if args.stop:
+                return _stop_pidfile(pidfile)
+            return _handoff(args, pidfile, record_dir)
+        except ProcessIdentityTimeout:
+            # A failed identity probe gives no evidence that the hub exited.
+            _refuse(f"ps timed out while checking {pidfile}; retry the command")
+
+
+def _handoff(args: argparse.Namespace, pidfile: Path, record_dir: Path) -> int:
 
     study = Path(args.study).resolve()
     if FORBIDDEN_SUBSTR in str(study):
@@ -355,10 +376,8 @@ def main() -> int:
             flush=True,
         )
         if not _wait_for_url(url, timeout=float(args.timeout)):
-            with contextlib.suppress(OSError):
-                proc.terminate()
+            _stop_pidfile(pidfile, quiet=True)
             proc.wait(timeout=5)
-            pidfile.unlink(missing_ok=True)
             tail = ""
             with contextlib.suppress(OSError):
                 tail = log_path.read_bytes()[-2000:].decode(errors="replace")
@@ -400,6 +419,7 @@ def main() -> int:
         _check("silent_preconnect_held", False, f"cannot open silent socket: {err}")
 
     screenshot_path: Path | None = None
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     preview_ok = False
     try:
         if not silent_open:
@@ -410,7 +430,6 @@ def main() -> int:
 
         if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH") and DEFAULT_BROWSER_CACHE.is_dir():
             os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(DEFAULT_BROWSER_CACHE)
-        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         screenshot_path = record_dir / f"handoff-{stamp}.png"
         with sync_playwright() as driver:
             try:
@@ -440,7 +459,6 @@ def main() -> int:
                 browser.close()
     except Exception as err:
         if screenshot_path is None:
-            stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
             screenshot_path = record_dir / f"handoff-{stamp}.png"
         _check(
             "hub_renders",
@@ -496,7 +514,6 @@ def main() -> int:
         _check("read_only", False, f"cannot re-read session.json: {err}")
 
     passed = all(item["pass"] for item in checks.values()) and preview_ok
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     if screenshot_path is None:
         screenshot_path = record_dir / f"handoff-{stamp}.png"
     record_path = screenshot_path.with_suffix(".json")

@@ -904,7 +904,11 @@ def apply_scores(study_dir: Path, scores_path: Path, out_path: Path) -> dict[str
                 "ineligible": entry.get("ineligible"),
                 "familiarity": entry.get("familiarity"),
                 "cross_exposure_start": entry.get("cross_exposure_start"),
-                "cross_exposure_submit": entry.get("cross_exposure_submit"),
+                "cross_exposure_submit": (
+                    entry.get("cross_exposure_draft")
+                    if entry["state"] == "timed_out" and entry.get("cross_exposure_submit") is None
+                    else entry.get("cross_exposure_submit")
+                ),
                 "contamination": study.sealed.payload["study_data"]["snapshots"][
                     entry["snapshot_id"]
                 ]["contamination"],

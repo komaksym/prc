@@ -131,6 +131,43 @@ def test_get_requires_loopback_host(grading_server: tuple[str, Path]) -> None:
     refused.value.close()
 
 
+@pytest.mark.parametrize("saved_exposure", [True, False])
+def test_timeout_exposure_survives_grading_only_in_analysis(
+    grading_server: tuple[str, Path], monkeypatch: pytest.MonkeyPatch, saved_exposure: bool
+) -> None:
+    url, root = grading_server
+    started_at = time.time()
+    monkeypatch.setattr(session, "_now", lambda: started_at)
+    status, body = start(url)
+    assert status == 200
+    trial_id = json.loads(body)["trial_id"]
+    note = "Saw an unassigned explanation"
+    exposure = {"saw_other_aid": True, "note": note}
+    draft: dict[str, Any] = {"answers": {"q2": "trigger and evidence"}, "trial_id": trial_id}
+    if saved_exposure:
+        draft["cross_tool_exposure"] = exposure
+    assert post(url, "/api/answers", draft)[0] == 200
+    monkeypatch.setattr(session, "_now", lambda: started_at + session.DEADLINE_SECONDS)
+    assert post(url, "/api/close", {})[0] == 200
+
+    status, body = get(url, "/api/grading")
+    assert status == 200
+    assert "cross_exposure" not in body
+    assert note not in body
+    assert get(url, "/api/analysis")[0] == 403
+    sheet = json.loads(body)
+    assert any(item["answer"] == "trigger and evidence" for item in sheet["items"])
+    assert post(url, "/api/grade", scores_for(sheet))[0] == 200
+
+    status, body = get(url, "/api/analysis")
+    assert status == 200
+    results = json.loads((root / "results.json").read_text())
+    assert json.loads(body)["deviations"] == results["deviations"]
+    deviation = next(item for item in results["deviations"] if item["trial_id"] == trial_id)
+    assert deviation["state"] == "timed_out"
+    assert deviation["cross_exposure_submit"] == (exposure if saved_exposure else None)
+
+
 def test_closed_grading_is_persisted_blinded_and_answers_stay_frozen(
     grading_server: tuple[str, Path],
 ) -> None:

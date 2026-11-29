@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import subprocess
 import sys
@@ -11,6 +12,125 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "handoff_study_hub.py"
+
+
+@pytest.mark.parametrize("operation", ["start", "stop"])
+def test_ps_timeout_preserves_live_pidfile(tmp_path: Path, operation: str) -> None:
+    from paired_builder import build_manifest
+    from prc.evaluation import kit
+
+    handoff = runpy.run_path(str(SCRIPT))
+    study = tmp_path / "study"
+    kit.prepare_study(build_manifest(tmp_path / "fixture", pairs=2).manifest, study)
+    port = handoff["_pick_free_port"]()
+    pidfile = tmp_path / "hub.pid"
+    command = [
+        sys.executable,
+        str(SCRIPT),
+        str(study),
+        "--pidfile",
+        str(pidfile),
+        "--record-dir",
+        str(tmp_path),
+    ]
+    shim = tmp_path / "ps"
+    shim.write_text("#!/bin/sh\nexec /bin/sleep 5\n")
+    shim.chmod(0o755)
+    hub_command = [sys.executable, "-m", "prc.cli", "eval-session", str(study), "--port", str(port)]
+    with subprocess.Popen(hub_command, stdout=subprocess.DEVNULL) as hub:
+        try:
+            started = handoff["_wait_for_process_start"](hub, hub_command)
+            assert started
+            original = json.dumps(
+                dict(
+                    pid=hub.pid,
+                    port=port,
+                    study=str(study),
+                    executable=sys.executable,
+                    started=started,
+                )
+            )
+            pidfile.write_text(original)
+            args = [*command, "--stop"] if operation == "stop" else [*command, "--port", str(port)]
+            assert handoff["_wait_for_url"](f"http://127.0.0.1:{port}", 5)
+            result = subprocess.run(
+                args,
+                env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert pidfile.read_text() == original
+            assert hub.poll() is None
+            assert result.returncode != 0 and not result.stdout
+            assert "retry" in result.stderr
+            subprocess.run([*command, "--stop"], check=True, capture_output=True, timeout=10)
+            assert hub.wait(timeout=5) == -15
+            assert not pidfile.exists()
+        finally:
+            if hub.poll() is None:
+                hub.terminate()
+
+
+def test_stop_waits_for_start_cleanup(tmp_path: Path) -> None:
+    from paired_builder import build_manifest
+    from prc.evaluation import kit
+
+    study = tmp_path / "study"
+    kit.prepare_study(build_manifest(tmp_path / "fixture", pairs=2).manifest, study)
+    pidfile = tmp_path / "hub.pid"
+    release = tmp_path / "release"
+    command = [str(SCRIPT), str(study), "--pidfile", str(pidfile), "--record-dir", str(tmp_path)]
+    entry = """
+import runpy, sys, time
+from pathlib import Path
+release, script, *args = sys.argv[1:]
+main = runpy.run_path(script)["main"]
+sys.argv = [script, *args]
+def fail_readiness(*args, **kwargs):
+    deadline = time.monotonic() + 10
+    while not Path(release).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return False
+main.__globals__["_wait_for_url"] = fail_readiness
+raise SystemExit(main())
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", entry, str(release), *command],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as start:
+        try:
+            deadline = time.monotonic() + 10
+            while not pidfile.exists() and start.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            original = pidfile.read_bytes()
+            with subprocess.Popen(
+                [sys.executable, *command, "--stop"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            ) as stop:
+                try:
+                    with pytest.raises(subprocess.TimeoutExpired):
+                        stop.wait(timeout=0.75)
+                    assert pidfile.read_bytes() == original
+                finally:
+                    release.touch()
+                    stdout, stderr = stop.communicate(timeout=10)
+                assert stop.returncode == 0, stderr
+                assert b"no supervised hub" in stdout
+            stdout, stderr = start.communicate(timeout=10)
+            assert start.returncode == 1 and not stdout
+            assert b"never answered" in stderr
+            assert not pidfile.exists()
+        finally:
+            release.touch()
+            subprocess.run(
+                [sys.executable, *command, "--stop"],
+                check=True,
+                capture_output=True,
+                timeout=10,
+            )
 
 
 @pytest.mark.parametrize("mismatch", [None, "executable", "study", "port", "zombie"], ids=str)

@@ -93,6 +93,46 @@ def _words(text: str) -> list[str]:
     return [NUMBERS.get(w, w) for w in words if w and w != "dot"]
 
 
+def _can_match_all(candidates: list[tuple[int, int, str]], demand: Counter[str]) -> bool:
+    """Find a complete assignment of nonoverlapping spans."""
+    spans: dict[str, list[tuple[int, int]]] = {spelling: [] for spelling in demand}
+    for start, end, spelling in candidates:
+        spans[spelling].append((start, end))
+
+    # Equal spellings have equal character lengths, so their spans end in
+    # start order. Taking the first available span of a chosen spelling
+    # leaves at least as much room for later matches as any other choice.
+    choices = list(spans.values())
+    pending = [(0, tuple(demand.values()))]
+    seen = set(pending)
+    while pending:
+        position, remaining = pending.pop()
+        next_spans = []
+        for index, count in enumerate(remaining):
+            if not count:
+                continue
+            options = choices[index]
+            first = bisect_left(options, position, key=lambda span: span[0])
+            if len(options) - first < count:
+                break
+            start, end = options[first]
+            next_spans.append((start, end, index))
+        else:
+            if not next_spans:
+                return True
+            # If a solution starts at or after the earliest ending span,
+            # that span can move to the front without creating an overlap.
+            earliest_end = min(end for _, end, _ in next_spans)
+            for start, end, index in next_spans:
+                if start < earliest_end:
+                    counts = remaining[:index] + (remaining[index] - 1,) + remaining[index + 1 :]
+                    state = (end, counts)
+                    if state not in seen:
+                        seen.add(state)
+                        pending.append(state)
+    return False
+
+
 def check_tokens(board: dict[str, Any], transcript: str) -> list[TokenCheck]:
     said = Counter(t for s in board["scenes"] for line in scripted(s) for t in code_tokens(line))
     expected = {token: "".join(_words(heard_as(token))) for token in said}
@@ -132,6 +172,9 @@ def check_tokens(board: dict[str, Any], transcript: str) -> list[TokenCheck]:
             continue
         used.update(span)
         heard[spelling] += 1
+
+    if heard != demand and _can_match_all(candidates, demand):
+        heard = demand.copy()
 
     checks = []
     for token, count in said.items():

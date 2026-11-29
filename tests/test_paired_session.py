@@ -15,6 +15,48 @@ import pytest
 from prc.evaluation import session as session_mod
 
 
+@pytest.mark.parametrize("comparison_matches", [False, True])
+def test_live_verification_checks_effective_base(
+    monkeypatch: pytest.MonkeyPatch, comparison_matches: bool
+) -> None:
+    import hashlib
+    import subprocess
+
+    repo = "example/project"
+    sealed_base, head, base_tip = "a" * 40, "b" * 40, "c" * 40
+    lens_body = "fixture"
+    meta = {
+        "pr_identity": f"{repo}#1",
+        "head_sha": head,
+        "base_sha": sealed_base,
+        "lens": {"comment_id": 1},
+        "lens_body_sha256": hashlib.sha256(lens_body.encode()).hexdigest(),
+    }
+    compare_path = f"repos/{repo}/compare/{base_tip}...{head}?per_page=1"
+    responses = {
+        f"repos/{repo}/pulls/1": {"base": {"sha": base_tip}, "head": {"sha": head}},
+        compare_path: {
+            "merge_base_commit": {"sha": sealed_base if comparison_matches else "d" * 40}
+        },
+        f"repos/{repo}/issues/comments/1": {"body": lens_body},
+    }
+    requested: list[str] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        assert command[:2] == ["gh", "api"]
+        path = command[2]
+        requested.append(path)
+        return subprocess.CompletedProcess(command, 0, json.dumps(responses[path]).encode())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if comparison_matches:
+        session_mod._verify_live(meta)
+    else:
+        with pytest.raises(session_mod.SessionError, match="live GitHub comparison base changed"):
+            session_mod._verify_live(meta)
+    assert compare_path in requested
+
+
 @pytest.fixture
 def prepared(make_paired: Any) -> Path:
     from prc.evaluation import kit

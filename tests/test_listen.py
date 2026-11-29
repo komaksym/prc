@@ -145,6 +145,15 @@ def test_compact_longer_name_leaves_split_shorter_name_available() -> None:
     assert all(check.ok for check in checks)
 
 
+def test_overlapping_names_use_distinct_occurrences_when_available() -> None:
+    board = _board("Say `alpha_bravo` and `alpha_alpha`.")
+    checks = check_tokens(board, "alpha alpha bravo alpha alpha alpha")
+    assert [(check.token, check.heard) for check in checks] == [
+        ("alpha_bravo", 1),
+        ("alpha_alpha", 1),
+    ]
+
+
 def test_missing_recorded_backend_is_a_cli_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

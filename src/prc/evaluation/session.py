@@ -211,7 +211,13 @@ class StudySession:
         return self._public_active(trial, 0.0)
 
     def save_answers(
-        self, answers: object, confidence: object, trial_id: str, *, exposure: object = None
+        self,
+        answers: object,
+        confidence: object,
+        trial_id: str,
+        *,
+        exposure: object = None,
+        exposure_changes: object = None,
     ) -> None:
         self._sweep_deadline()
         active_id = self.state.get("active_trial")
@@ -224,6 +230,8 @@ class StudySession:
         if not isinstance(confidence, dict):
             raise SessionError("confidence must be an object")
         trial = self._trial(active_id)
+        if exposure_changes is not None and exposure_changes != {}:
+            exposure = self._merge_exposure(trial, exposure_changes)
         questions = self._questions(trial)
         qids = {q["qid"] for q in questions}
         unknown = set(answers) - qids
@@ -268,6 +276,22 @@ class StudySession:
                 trial["confidence"][qid] = value
         self.persist()
 
+    @staticmethod
+    def _merge_exposure(trial: dict[str, Any], changes: object) -> dict[str, Any]:
+        if (
+            not isinstance(changes, dict)
+            or changes.keys() - {"saw_other_aid", "note"}
+            or ("saw_other_aid" in changes and not isinstance(changes["saw_other_aid"], bool))
+            or ("note" in changes and not isinstance(changes["note"], str))
+        ):
+            raise SessionError("invalid cross-tool exposure changes")
+        return {
+            "saw_other_aid": False,
+            "note": "",
+            **trial.get("cross_exposure_draft", {}),
+            **changes,
+        }
+
     def _questions(self, trial: dict[str, Any]) -> list[dict[str, Any]]:
         study = _json_dict((self.study_dir / "study.json").read_text())
 
@@ -286,13 +310,17 @@ class StudySession:
             raise SessionError("no active trial to finish")
         if report.get("trial_id") != active_id:
             raise SessionError("stale reading request")
-        exposure = report.get("cross_tool_exposure")
+        trial = self._trial(active_id)
+        exposure = (
+            self._merge_exposure(trial, report["exposure_changes"])
+            if "exposure_changes" in report
+            else report.get("cross_tool_exposure")
+        )
         if not isinstance(exposure, dict) or not isinstance(exposure.get("saw_other_aid"), bool):
             raise SessionError("cross-tool exposure report is required at completion")
         if "answers" in report or "confidence" in report:
             self.save_answers(report.get("answers", {}), report.get("confidence", {}), active_id)
-        trial = self._trial(active_id)
-        trial["cross_exposure_submit"] = report.get("cross_tool_exposure")
+        trial["cross_exposure_submit"] = exposure
         trial.pop("cross_exposure_draft", None)
         trial["state"] = outcome
         trial["ended_at"] = _now()
@@ -412,8 +440,20 @@ def _verify_live(meta: dict[str, Any]) -> None:
             timeout=20,
             check=True,
         )
-        if json.loads(result.stdout)["head"]["sha"] != meta["head_sha"]:
+        pull = json.loads(result.stdout)
+        head = pull["head"]["sha"]
+        if head != meta["head_sha"]:
             raise SessionError("live GitHub head changed; reading refused")
+        base_tip = pull["base"]["sha"]
+        # GitHub's three-dot PR comparison starts at the merge base, even after the tip advances.
+        result = subprocess.run(
+            ["gh", "api", f"repos/{repo}/compare/{base_tip}...{head}?per_page=1"],
+            capture_output=True,
+            timeout=20,
+            check=True,
+        )
+        if json.loads(result.stdout)["merge_base_commit"]["sha"] != meta["base_sha"]:
+            raise SessionError("live GitHub comparison base changed; reading refused")
         lens = meta["lens"]
         result = subprocess.run(
             ["gh", "api", f"repos/{repo}/issues/comments/{lens['comment_id']}"],
@@ -426,7 +466,7 @@ def _verify_live(meta: dict[str, Any]) -> None:
 
         if hashlib.sha256(comment["body"].encode()).hexdigest() != meta["lens_body_sha256"]:
             raise SessionError("live Lens comment changed; reading refused")
-    except (OSError, subprocess.SubprocessError, KeyError, ValueError) as error:
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
         raise SessionError(
             "cannot verify live GitHub and Lens revisions; reading refused"
         ) from error
@@ -530,6 +570,7 @@ def serve(study_dir: Path, port: int = 0) -> tuple[HTTPServer, str]:
                     payload.get("confidence", {}),
                     str(payload.get("trial_id", "")),
                     exposure=payload.get("cross_tool_exposure"),
+                    exposure_changes=payload.get("exposure_changes"),
                 )
                 self._json(200, s.public_state())
                 return

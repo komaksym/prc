@@ -43,18 +43,47 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:#0d1117;
 <section id="finished" class="panel" hidden><h2>All readings are saved</h2><p>Close the study to enable condition-blinded grading. This action ends further readings.</p><button id="close" class="primary">Close study</button></section>
 <section id="closed" class="panel" hidden><h2>Study closed</h2><p>Answers are frozen. Grade each saved response against its frozen key and rubric. Blank answers receive zero.</p>
 <form id="grading" hidden><h2>Condition-blinded grading</h2><p id="blinding" class="muted"></p><p id="grading-caveat" class="muted"></p><div id="grading-items"></div><div class="actions"><button class="primary" type="submit">Save grades and analyze</button></div><p class="muted">Complete every short-answer score before analysis. Multiple-choice scores use the exact frozen key automatically.</p></form></section>
-<section id="analysis" class="panel" hidden><h2>Exploratory pilot analysis</h2><p id="interpretation" class="notice"></p><p id="decision" class="grade-anchor"></p><p>Paired accuracy difference in percentage points. Positive values favor GitHub + PRC over GitHub + Lens CI.</p><table><thead><tr><th>Missing-data scenario</th><th>Difference</th><th>95% interval</th></tr></thead><tbody id="scenarios"></tbody></table><p id="missing"></p><p id="time-summary"></p><p id="confidence-summary"></p><p>Frozen study digest</p><code id="digest"></code><details><summary>Full analysis and recorded deviations</summary><pre id="analysis-report"></pre></details></section>
+<section id="analysis" class="panel" hidden><h2>Exploratory pilot analysis</h2><p id="interpretation" class="notice"></p><p id="decision" class="grade-anchor"></p><p>Paired accuracy difference in percentage points. Positive values favor GitHub + PRC over GitHub + Lens CI.</p><table><thead><tr><th>Missing-data scenario</th><th>Difference</th><th>90% interval</th></tr></thead><tbody id="scenarios"></tbody></table><p id="missing"></p><p id="time-summary"></p><p id="confidence-summary"></p><p>Frozen study digest</p><code id="digest"></code><details><summary>Full analysis and recorded deviations</summary><pre id="analysis-report"></pre></details></section>
 </main><script>
-let state=null,preview=null,current=null,busy=false,saveTimer=null,queue=Promise.resolve(),grading=null,report=null,loadingGrades=false;
+let state=null,preview=null,current=null,busy=false,saveTimer=null,draft=null,grading=null,report=null,loadingGrades=false;
 const el=id=>document.getElementById(id);
 async function api(path,body){const r=await fetch('/api/'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');return data;}
 function error(e){el('error').textContent=e.message;el('error').hidden=false;}
-function draft(){const answers={},confidence={};for(const q of state.active.questions){answers[q.qid]=el('answer-'+q.qid).value;const c=el('confidence-'+q.qid).value;confidence[q.qid]=c===''?null:Number(c);}return {trial_id:state.active.trial_id,answers,confidence,cross_tool_exposure:{saw_other_aid:el('otheraid').checked,note:el('note').value}};}
-function save(){clearTimeout(saveTimer);const data=draft();queue=queue.catch(()=>{}).then(()=>api('answers',data)).then(()=>{el('save').textContent='Saved';el('error').hidden=true;}).catch(e=>{el('save').textContent='Save failed. Keep this page open.';error(e);});return queue;}
-function changed(){el('save').textContent='Saving…';clearTimeout(saveTimer);saveTimer=setTimeout(save,350);}
+function emptyChanges(){return {answers:{},confidence:{},exposure_changes:{}};}
+function hasChanges(changes){return Object.values(changes).some(fields=>Object.keys(fields).length);}
+function save(reading){
+    reading.queue=reading.queue.then(async()=>{
+        if(reading!==draft||!hasChanges(reading.changes))return;
+        const changes=reading.changes;
+        reading.changes=emptyChanges();
+        el('save').textContent='Saving…';
+        try{
+            await api('answers',{trial_id:reading.trialId,...changes});
+            if(reading===draft&&!hasChanges(reading.changes)){
+                el('save').textContent='Saved';
+                el('error').hidden=true;
+            }
+        }catch(e){
+            for(const group of Object.keys(changes)){
+                reading.changes[group]={...changes[group],...reading.changes[group]};
+            }
+            if(reading===draft){
+                el('save').textContent='Save failed. Keep this page open.';
+                error(e);
+            }
+        }
+    });
+}
+function changed(group,field,value){
+    draft.changes[group][field]=value;
+    el('save').textContent='Saving…';
+    clearTimeout(saveTimer);
+    const reading=draft;
+    saveTimer=setTimeout(()=>save(reading),350);
+}
 function buildQuestions(a){el('questions').replaceChildren();a.questions.forEach((q,i)=>{const box=document.createElement('div');box.className='question';const label=document.createElement('label');label.htmlFor='answer-'+q.qid;label.textContent='Question '+(i+1);box.append(label);const prompt=document.createElement('p');prompt.textContent=q.prompt;box.append(prompt);let input;
-if(q.kind==='multiple_choice'){input=document.createElement('select');input.add(new Option('Select an answer',''));q.options.forEach(o=>input.add(new Option(o,o)));}else input=document.createElement('textarea');input.id='answer-'+q.qid;input.value=a.answers[q.qid]||'';input.oninput=changed;box.append(input);
-const confLabel=document.createElement('label');confLabel.htmlFor='confidence-'+q.qid;confLabel.textContent='Confidence for question '+(i+1);const conf=document.createElement('input');conf.id=confLabel.htmlFor;conf.type='number';conf.min=0;conf.max=100;conf.value=a.confidence[q.qid]??'';conf.oninput=changed;box.append(confLabel,conf);el('questions').append(box);});}
+if(q.kind==='multiple_choice'){input=document.createElement('select');input.add(new Option('Select an answer',''));q.options.forEach(o=>input.add(new Option(o,o)));}else input=document.createElement('textarea');input.id='answer-'+q.qid;input.value=a.answers[q.qid]||'';input.oninput=()=>changed('answers',q.qid,input.value);box.append(input);
+const confLabel=document.createElement('label');confLabel.htmlFor='confidence-'+q.qid;confLabel.textContent='Confidence for question '+(i+1);const conf=document.createElement('input');conf.id=confLabel.htmlFor;conf.type='number';conf.min=0;conf.max=100;conf.value=a.confidence[q.qid]??'';conf.oninput=()=>changed('confidence',q.qid,conf.value===''?null:Number(conf.value));box.append(confLabel,conf);el('questions').append(box);});}
 function textNode(tag,text){const node=document.createElement(tag);node.textContent=text;return node;}
 function buildGrading(){el('grading-items').replaceChildren();el('blinding').textContent=grading.blinding_label;el('grading-caveat').textContent=grading.rubric_evidence_caveat;
 grading.items.forEach((item,i)=>{const box=document.createElement('div');box.className='question';box.append(textNode('h3','Item '+(i+1)),textNode('p',item.prompt),textNode('p','Saved answer'),textNode('pre',item.answer===null||item.answer===''?'(blank)':item.answer),textNode('p','Frozen key'),textNode('pre',item.key),textNode('p','Required elements'),textNode('pre',(item.required_elements??[]).join('; ')||'(none)'),textNode('p','Frozen rubric'),textNode('pre',JSON.stringify(item.rubric)),textNode('p','Score meanings'),textNode('pre',Object.entries(item.rubric_anchors??{}).map(([score,text])=>score+' = '+text).join('\n')||'Use the frozen required elements.'));
@@ -66,16 +95,34 @@ function showAnalysis(){el('grading').hidden=true;el('closed').hidden=true;el('a
 async function loadClosed(){if(loadingGrades)return;loadingGrades=true;try{grading=await api('grading');if(state.graded){report=await api('analysis');showAnalysis();}else buildGrading();}catch(e){grading=null;error(e);}finally{loadingGrades=false;}}
 function render(){const a=state.active;el('landing').hidden=!!a||!!preview||state.closed||!state.next;el('preview').hidden=!preview||!!a||state.closed;el('trial').hidden=!a;el('finished').hidden=!!a||!!state.next||state.closed;el('closed').hidden=!state.closed;
 if(state.closed){el('reading-notice').hidden=true;el('questions').replaceChildren();el('title').textContent='';el('aidlabel').textContent='';el('identity').textContent='';el('previewtitle').textContent='';el('github').removeAttribute('href');el('aidlink').removeAttribute('href');preview=null;if(report)showAnalysis();else if(!grading)loadClosed();}
-if(a){el('timer').textContent=Math.ceil(a.remaining_seconds/60)+' min remaining';if(current!==a.trial_id){current=a.trial_id;buildQuestions(a);el('title').textContent=a.snapshot_title;el('aidlabel').textContent=a.aid_kind==='prc'?'Assigned condition: GitHub + PRC':'Assigned condition: GitHub + Lens CI';el('github').href=a.github_url;el('aidlink').href=a.aid_url;el('aid').src=a.aid_url;el('otheraid').checked=a.cross_tool_exposure?.saw_other_aid??false;el('note').value=a.cross_tool_exposure?.note??'';el('save').textContent='Saved';}}else{current=null;el('timer').textContent='';el('aid').removeAttribute('src');}}
-async function refresh(){if(busy)return;try{const before=current;state=await api('state');render();if(before&&!state.active&&!state.closed){el('error').textContent='The timed reading ended before it was submitted (time expired or it finished in another tab). Saved answers are kept. Prepare the next reading to continue.';el('error').hidden=false;}}catch(e){error(e);}}
+if(a){el('timer').textContent=Math.ceil(a.remaining_seconds/60)+' min remaining';if(current!==a.trial_id){current=a.trial_id;draft={trialId:current,changes:emptyChanges(),queue:Promise.resolve()};buildQuestions(a);el('title').textContent=a.snapshot_title;el('aidlabel').textContent=a.aid_kind==='prc'?'Assigned condition: GitHub + PRC':'Assigned condition: GitHub + Lens CI';el('github').href=a.github_url;el('aidlink').href=a.aid_url;el('aid').src=a.aid_url;el('otheraid').checked=a.cross_tool_exposure?.saw_other_aid??false;el('note').value=a.cross_tool_exposure?.note??'';el('save').textContent='Saved';}}else{current=null;draft=null;el('timer').textContent='';el('aid').removeAttribute('src');}}
+async function refresh(){if(busy)return;try{const before=current;const next=await api('state');if(busy||before!==current)return;state=next;render();if(before&&!state.active&&!state.closed){el('error').textContent='The timed reading ended before it was submitted (time expired or it finished in another tab). Saved answers are kept. Prepare the next reading to continue.';el('error').hidden=false;}}catch(e){error(e);}}
 function recoveryNote(msg){if(msg.includes('already active'))return 'A reading is already in progress. It is shown below. Submit or abort it before starting another. ('+msg+')';if(msg.includes('study is closed'))return 'The study is closed. No more readings can start. ('+msg+')';if(msg.includes('no readings remain')||msg.includes('no pending trials'))return 'No readings remain. Close the study to continue to grading. ('+msg+')';return 'The readings moved on (another tab or a timeout). The current reading is shown. Prepare again when ready. ('+msg+')';}
 async function action(fn){if(busy)return;busy=true;el('error').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();state=await api('state');render();}catch(e){const msg=e.message||'';if(msg.includes('familiar PR')){preview=null;try{state=await api('state');render();}catch(s){}el('error').textContent='This reading is recorded as unknown and stays out of scoring because the PR was already familiar or you had seen another explanation for it. Select Prepare next reading to continue with the next PR.';el('error').hidden=false;}else if(msg.includes('reading changed')||msg.includes('already active')||msg.includes('study is closed')||msg.includes('no readings remain')||msg.includes('no pending trials')){preview=null;try{state=await api('state');render();}catch(s){}el('error').textContent=recoveryNote(msg);el('error').hidden=false;}else{error(e);}}finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}
 el('prepare').onclick=()=>action(async()=>{preview=await api('preview');el('previewtitle').textContent=preview.title;el('identity').textContent=preview.pr_identity+' · '+preview.head_sha.slice(0,12);el('familiar').checked=false;el('prioraid').checked=false;el('priornote').value='';});
 el('start').onclick=()=>{if(!confirm('Start the 20-minute timed reading now? This uses one of the six readings and the timer cannot be paused.'))return;action(async()=>{await api('start',{trial_id:preview.trial_id,familiarity:{seen_before:el('familiar').checked,note:el('priornote').value},cross_tool_exposure:{saw_other_aid:el('prioraid').checked}});preview=null;});};
 el('back').onclick=()=>{preview=null;render();};
-async function finish(kind){await action(async()=>{clearTimeout(saveTimer);await queue;await api(kind,draft());});}
-el('otheraid').onchange=changed;
-el('note').oninput=changed;
+async function finish(kind){
+    await action(async()=>{
+        const reading=draft;
+        clearTimeout(saveTimer);
+        el('answers').inert=true;
+        try{
+            await reading.queue;
+            await api(kind,{trial_id:reading.trialId,...reading.changes});
+            reading.changes=emptyChanges();
+            el('save').textContent='Saved';
+        }catch(e){
+            if(reading===draft&&hasChanges(reading.changes))
+                el('save').textContent='Save failed. Keep this page open.';
+            throw e;
+        }finally{
+            el('answers').inert=false;
+        }
+    });
+}
+el('otheraid').onchange=()=>changed('exposure_changes','saw_other_aid',el('otheraid').checked);
+el('note').oninput=()=>changed('exposure_changes','note',el('note').value);
 el('answers').onsubmit=e=>{e.preventDefault();finish('submit');};
 el('abort').onclick=()=>{if(confirm('Abort this reading? It will end the timer and keep your saved answers.'))finish('abort');};
 el('close').onclick=()=>action(()=>api('close',{}));el('close-early').onclick=()=>{if(!confirm('Close the study now? Readings that are not saved stay unknown, and answers freeze.'))return;action(()=>api('close',{}));};

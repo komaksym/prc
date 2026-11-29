@@ -8,6 +8,68 @@ from typing import Any
 from playwright.sync_api import sync_playwright
 
 from prc.evaluation import kit, session
+from prc.evaluation.assets import study_page
+
+
+def test_analysis_labels_the_documented_interval() -> None:
+    assert "<th>90% interval</th>" in study_page()
+
+
+def test_stale_tab_saves_and_submits_only_its_edits(make_paired: Any, tmp_path: Path) -> None:
+    fixture = make_paired(pairs=1)
+    kit.prepare_study(fixture.manifest, fixture.study)
+    httpd, url = session.serve(fixture.study)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            context = browser.new_context()
+            first = context.new_page()
+            first.on("dialog", lambda dialog: dialog.accept())
+            first.goto(url)
+            first.locator("#prepare").click()
+            first.locator("#start").click()
+            first.locator("#answer-q2").wait_for()
+            stale = context.new_page()
+            stale.goto(url)
+            stale.locator("#answer-q2").wait_for()
+
+            first.locator("#answer-q2").fill("First tab's answer")
+            first.locator("#confidence-q2").fill("70")
+            first.locator("#otheraid").check()
+            first.get_by_text("Saved", exact=True).wait_for()
+            stale.locator("#answer-q3").fill("Second tab's answer")
+            stale.locator("#note").fill("Second tab's note")
+            stale.get_by_text("Saved", exact=True).wait_for()
+
+            observer = context.new_page()
+            observer.goto(url)
+            assert observer.locator("#answer-q2").input_value() == "First tab's answer"
+            assert observer.locator("#answer-q3").input_value() == "Second tab's answer"
+            assert observer.locator("#confidence-q2").input_value() == "70"
+            assert observer.locator("#otheraid").is_checked()
+            assert observer.locator("#note").input_value() == "Second tab's note"
+
+            first.locator("#answer-q2").fill("Newer answer from the first tab")
+            first.get_by_text("Saved", exact=True).wait_for()
+            # Submit from the stale tab while its latest edit is still waiting to autosave.
+            stale.locator("#confidence-q3").fill("85")
+            stale.locator("#submit").click()
+            stale.locator("#prepare").wait_for()
+            saved = json.loads((fixture.study / "session.json").read_text())
+            trial = next(t for t in saved["trials"].values() if t["state"] == "submitted")
+            assert trial["answers"]["q2"] == "Newer answer from the first tab"
+            assert trial["answers"]["q3"] == "Second tab's answer"
+            assert trial["confidence"] == {"q2": 70, "q3": 85}
+            assert trial["cross_exposure_submit"] == {
+                "saw_other_aid": True,
+                "note": "Second tab's note",
+            }
+            stale.screenshot(path=tmp_path / "stale-tab-submitted.png")
+            browser.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_browser_saves_immediate_submit_and_resumes_without_reopening_artifact(
