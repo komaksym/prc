@@ -59,18 +59,46 @@ def _pick_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _process_start(pid: int, command: str) -> str | None:
+def _process_start(pid: int, command: list[str]) -> str | None:
     if pid <= 1:
         return None
-    result = subprocess.run(
-        ["ps", "-ww", "-p", str(pid), "-o", "stat=", "-o", "lstart=", "-o", "command="],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            ["ps", "-ww", "-p", str(pid), "-o", "stat=", "-o", "lstart=", "-o", "command="],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "LC_ALL": "C"},
+            timeout=1.0,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     fields = result.stdout.strip().split(maxsplit=6)
     if result.returncode or len(fields) != 7 or fields[0].startswith("Z"):
         return None
-    return " ".join(fields[1:6]) if fields[6] == command else None
+    args = " " + " ".join(command[1:])
+    if not fields[6].endswith(args):
+        return None
+    executable = fields[6].removesuffix(args)
+    if executable != command[0]:
+        # macOS can display the resolved image instead of the invoked alias.
+        if not Path(executable).is_absolute():
+            return None
+        try:
+            if not os.path.samefile(executable, command[0]):
+                return None
+        except OSError:
+            return None
+    return " ".join(fields[1:6])
+
+
+def _wait_for_process_start(proc: subprocess.Popen[bytes], command: list[str]) -> str | None:
+    deadline = time.monotonic() + 2.0
+    while proc.poll() is None and time.monotonic() < deadline:
+        started = _process_start(proc.pid, command)
+        if started is not None:
+            return started
+        time.sleep(0.05)
+    return None
 
 
 def _recorded_process_start(data: dict[str, Any]) -> str | None:
@@ -85,7 +113,7 @@ def _recorded_process_start(data: dict[str, Any]) -> str | None:
         or not isinstance(executable, str)
     ):
         return None
-    command = f"{executable} -m prc.cli eval-session {study} --port {port}"
+    command = [executable, "-m", "prc.cli", "eval-session", study, "--port", str(port)]
     return _process_start(pid, command)
 
 
@@ -304,7 +332,7 @@ def main() -> int:
                 env=env,
             )
         pid = int(proc.pid)
-        started = _process_start(pid, " ".join(cmd))
+        started = _wait_for_process_start(proc, cmd)
         if started is None:
             proc.terminate()
             proc.wait(timeout=5)

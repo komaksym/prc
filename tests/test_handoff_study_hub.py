@@ -13,6 +13,52 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "handoff_study_hub.py"
 
 
+@pytest.mark.parametrize("mismatch", [None, "executable", "study", "port", "zombie"], ids=str)
+def test_process_start_checks_ps_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str | None
+) -> None:
+    handoff = runpy.run_path(str(SCRIPT))
+    real = tmp_path / "real python"
+    real.touch()
+    alias = tmp_path / "alias python"
+    alias.symlink_to(real)
+    other = tmp_path / "other python"
+    other.touch()
+    command = [str(alias), "-m", "prc.cli", "eval-session", "/tmp/my study", "--port", "9234"]
+    observed = command.copy()
+    observed[0] = str(other if mismatch == "executable" else real)
+    if mismatch == "study":
+        observed[-3] = "/tmp/wrong study"
+    if mismatch == "port":
+        observed[-1] = "9235"
+    status = "Z+" if mismatch == "zombie" else "S+"
+    started = "Sat Nov 28 20:30:00 2026"
+
+    def ps(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        env = kwargs.get("env")
+        assert isinstance(env, dict) and env["LC_ALL"] == "C"
+        return subprocess.CompletedProcess(args, 0, f"{status}   {started} {' '.join(observed)}\n")
+
+    monkeypatch.setattr(subprocess, "run", ps)
+    assert handoff["_process_start"](42, command) == (started if mismatch is None else None)
+
+
+def test_spawn_identity_retries_unavailable_ps(monkeypatch: pytest.MonkeyPatch) -> None:
+    handoff = runpy.run_path(str(SCRIPT))
+    wait_for_identity = handoff["_wait_for_process_start"]
+    command = [sys.executable, "-c", "import time; time.sleep(30)"]
+    started = "Sat Nov 28 20:30:00 2026"
+    with subprocess.Popen(command) as child:
+        try:
+            attempts = iter([None, started])
+            monkeypatch.setitem(
+                wait_for_identity.__globals__, "_process_start", lambda *_: next(attempts)
+            )
+            assert wait_for_identity(child, command) == started
+        finally:
+            child.terminate()
+
+
 @pytest.mark.parametrize("expired", [False, True], ids=["unchanged", "deadline"])
 def test_handoff_detects_deadline_mutation(tmp_path: Path, expired: bool) -> None:
     from paired_builder import build_manifest
@@ -111,7 +157,7 @@ def test_restart_stops_unresponsive_owned_hub_before_replacement(
     command = [sys.executable, "-m", "prc.cli", "eval-session", str(study), "--port", str(port)]
     with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.DEVNULL) as child:
         try:
-            started = handoff["_process_start"](child.pid, " ".join(command))
+            started = handoff["_wait_for_process_start"](child, command)
             assert started
             legacy = {"pid": child.pid, "port": port, "study": str(study)}
             pidfile.write_text(json.dumps(legacy))
