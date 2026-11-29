@@ -51,15 +51,24 @@ async function api(path,body){const r=await fetch('/api/'+path,body===undefined?
 function error(e){el('error').textContent=e.message;el('error').hidden=false;}
 function emptyChanges(){return {answers:{},confidence:{},exposure_changes:{}};}
 function hasChanges(changes){return Object.values(changes).some(fields=>Object.keys(fields).length);}
-function draftPayload(reading,changes){
-    const base=emptyChanges();
-    for(const [group,fields] of Object.entries(changes)){
-        for(const field of Object.keys(fields))base[group][field]=reading.versions[group]?.[field]??0;
+function latestDraft(reading){
+    const pending=reading.pending;
+    if(pending&&!hasChanges(reading.changes))return pending;
+    const base=emptyChanges(),changes=emptyChanges();
+    for(const group of Object.keys(changes)){
+        changes[group]={...pending?.[group],...reading.changes[group]};
+        for(const field of Object.keys(changes[group]))base[group][field]=reading.versions[group]?.[field]??0;
     }
-    return {trial_id:reading.trialId,...changes,draft:{operation:crypto.randomUUID(),base}};
+    // An earlier request can still be the last write if a later request never arrived.
+    const predecessors=pending?[...pending.draft.predecessors,pending.draft.operation]:[];
+    reading.changes=emptyChanges();
+    reading.pending={trial_id:reading.trialId,...changes,draft:{
+        operation:crypto.randomUUID(),base,predecessors
+    }};
+    return reading.pending;
 }
 async function sendPending(reading){
-    const pending=reading.pending;
+    const pending=latestDraft(reading);
     const result=await api('answers',pending);
     const versions=result.active?.draft_versions??{};
     for(const [group,fields] of Object.entries(pending.draft.base)){
@@ -71,16 +80,10 @@ async function sendPending(reading){
 }
 function save(reading){
     reading.queue=reading.queue.then(async()=>{
-        if(reading!==draft||(!reading.pending&&!hasChanges(reading.changes)))return;
+        if(reading!==draft||reading.finishing||(!reading.pending&&!hasChanges(reading.changes)))return;
         el('save').textContent='Saving…';
         try{
-            if(reading.pending)await sendPending(reading);
-            if(reading!==draft)return;
-            if(hasChanges(reading.changes)){
-                reading.pending=draftPayload(reading,reading.changes);
-                reading.changes=emptyChanges();
-                await sendPending(reading);
-            }
+            await sendPending(reading);
             if(reading===draft&&!hasChanges(reading.changes)){
                 el('save').textContent='Saved';
                 el('error').hidden=true;
@@ -126,17 +129,18 @@ async function finish(kind){
         const reading=draft;
         clearTimeout(saveTimer);
         el('answers').inert=true;
+        reading.finishing=true;
         try{
             await reading.queue;
-            if(reading.pending)await sendPending(reading);
-            await api(kind,draftPayload(reading,reading.changes));
-            reading.changes=emptyChanges();
+            await api(kind,latestDraft(reading));
+            reading.pending=null;
             el('save').textContent='Saved';
         }catch(e){
             if(reading===draft&&(reading.pending||hasChanges(reading.changes)))
                 el('save').textContent='Save failed. Keep this page open.';
             throw e;
         }finally{
+            reading.finishing=false;
             el('answers').inert=false;
         }
     });

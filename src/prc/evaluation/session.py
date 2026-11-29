@@ -315,6 +315,7 @@ class StudySession:
         groups: tuple[tuple[str, dict[str, Any], dict[str, Any]], ...],
     ) -> None:
         operation = None
+        predecessors: set[str] = set()
         if draft is not None:
             if (
                 not isinstance(draft, dict)
@@ -324,6 +325,13 @@ class StudySession:
             ):
                 raise SessionError("invalid browser draft")
             operation = draft["operation"]
+            prior = draft.get("predecessors", [])
+            if not isinstance(prior, list) or any(
+                not isinstance(candidate, str) or not candidate or candidate == operation
+                for candidate in prior
+            ):
+                raise SessionError("invalid browser draft predecessors")
+            predecessors = set(prior)
         records = trial.get("draft_fields", {})
         updates: dict[str, dict[str, Any]] = {}
         for group, changes, saved in groups:
@@ -335,17 +343,18 @@ class StudySession:
             for field, value in changes.items():
                 record = records.get(group, {}).get(field, {})
                 version = record.get("version", 0)
+                observed = version
                 if isinstance(base, dict):
                     observed = base[field]
                     if type(observed) is not int or observed < 0:
                         raise SessionError("invalid browser draft version")
-                    if (
-                        observed + 1 == version
-                        and record.get("operation") == operation
-                        and saved.get(field) == value
-                    ):
+                    last_operation = record.get("operation")
+                    # Older records always advanced exactly one version from their base.
+                    same_base = observed == record.get("base", version - 1)
+                    if same_base and last_operation == operation and saved.get(field) == value:
                         continue
-                    if observed != version or record.get("operation") == operation:
+                    own_predecessor = same_base and last_operation in predecessors
+                    if last_operation == operation or (observed != version and not own_predecessor):
                         raise SessionError(
                             "A field you edited changed in another tab. Copy your pending edits, "
                             "then reload and compare them with the saved values before submitting."
@@ -353,6 +362,7 @@ class StudySession:
                 updates.setdefault(group, {})[field] = {
                     "version": version + 1,
                     "operation": operation,
+                    "base": observed,
                 }
         for group, fields in updates.items():
             trial.setdefault("draft_fields", {}).setdefault(group, {}).update(fields)

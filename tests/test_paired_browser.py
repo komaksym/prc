@@ -119,15 +119,33 @@ def test_failed_draft_retry_respects_newer_answers(
             trial_id = json.loads(path.read_text())["active_trial"]
 
             if failure == "response_lost":
-                old.locator("#answer-q2").fill("Edited after response loss")
+                first_attempt = attempted.copy()
+                old.route("**/api/answers", fail_once, times=1)
+                old.locator("#answer-q2").fill("Edited after first response loss")
+                old.get_by_text("Save failed", exact=False).wait_for()
+                retry = old.request.post(
+                    url + "/api/answers", data=attempted, headers={"Origin": url}
+                )
+                assert retry.ok
+                trial = json.loads(path.read_text())["trials"][trial_id]
+                assert trial["draft_fields"]["answers"]["q2"]["version"] == 2
+
+                old.route(
+                    "**/api/answers",
+                    lambda route: route.abort(),
+                    times=1,
+                )
+                old.locator("#answer-q2").fill("Edit that never reached the server")
+                old.get_by_text("Save failed", exact=False).wait_for()
+                old.locator("#answer-q2").fill("Latest answer after repeated failures")
                 old.get_by_text("Saved", exact=True).wait_for()
                 replay = old.request.post(
-                    url + "/api/answers", data=attempted, headers={"Origin": url}
+                    url + "/api/answers", data=first_attempt, headers={"Origin": url}
                 )
                 assert replay.status == 409
                 trial = json.loads(path.read_text())["trials"][trial_id]
-                assert trial["answers"] == {"q2": "Edited after response loss"}
-                assert trial["draft_fields"]["answers"]["q2"]["version"] == 2
+                assert trial["answers"] == {"q2": "Latest answer after repeated failures"}
+                assert trial["draft_fields"]["answers"]["q2"]["version"] == 3
                 old.screenshot(path=tmp_path / "lost-response-converged.png")
             else:
                 if failure in {"superseded_after_loss", "restored_after_loss"}:
@@ -139,17 +157,16 @@ def test_failed_draft_retry_respects_newer_answers(
                 with old.expect_response("**/api/answers") as autosave:
                     old.locator("#answer-q3").fill("Unrelated pending answer")
                 assert autosave.value.status == 409
-                with old.expect_response("**/api/answers") as submit_retry:
+                with old.expect_response("**/api/submit") as submit_retry:
                     old.locator("#submit").click()
                 assert submit_retry.value.status == 409
                 stale_payload = autosave.value.request.post_data_json
-                assert stale_payload == attempted
-                stale_payload["answers"]["q3"] = "Unrelated pending answer"
-                stale_payload["draft"]["base"]["answers"]["q3"] = 0
-                rejected = old.request.post(
-                    url + "/api/submit", data=stale_payload, headers={"Origin": url}
-                )
-                assert rejected.status == 409
+                assert isinstance(stale_payload, dict)
+                assert submit_retry.value.request.post_data_json == stale_payload
+                assert stale_payload["answers"] == {
+                    "q2": "Unacknowledged answer",
+                    "q3": "Unrelated pending answer",
+                }
                 old.get_by_text("Copy your pending edits", exact=False).wait_for()
                 assert old.locator("#answer-q2").input_value() == "Unacknowledged answer"
                 assert old.locator("#answer-q3").input_value() == "Unrelated pending answer"
@@ -157,6 +174,49 @@ def test_failed_draft_retry_respects_newer_answers(
                 assert saved["active_trial"] == trial_id
                 assert saved["trials"][trial_id]["answers"] == {"q2": newest}
                 old.screenshot(path=tmp_path / f"{failure}-conflict.png")
+            browser.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_conflicting_submit_does_not_save_superseded_draft(
+    make_paired: Any, tmp_path: Path
+) -> None:
+    fixture = make_paired(pairs=1)
+    kit.prepare_study(fixture.manifest, fixture.study)
+    httpd, url = session.serve(fixture.study)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.goto(url)
+            page.locator("#prepare").click()
+            page.locator("#start").click()
+            page.route(
+                "**/api/answers",
+                lambda route: route.fulfill(status=503, json={"error": "Temporary save failure"}),
+                times=1,
+            )
+            page.locator("#answer-q2").fill("Obsolete answer")
+            page.get_by_text("Temporary save failure").wait_for()
+            other = browser.new_page()
+            other.goto(url)
+            other.locator("#answer-q3").fill("Other tab answer")
+            other.get_by_text("Saved", exact=True).wait_for()
+
+            page.locator("#answer-q2").fill("Corrected answer")
+            page.locator("#answer-q3").fill("Conflicting answer")
+            with page.expect_response("**/api/submit") as submitted:
+                page.locator("#submit").click()
+            assert submitted.value.status == 409
+            page.get_by_text("Copy your pending edits", exact=False).wait_for()
+            page.screenshot(path=tmp_path / "failed-submit.png")
+            assert page.locator("#answer-q2").input_value() == "Corrected answer"
+            saved = json.loads((fixture.study / "session.json").read_text())
+            assert saved["trials"][saved["active_trial"]]["answers"] == {"q3": "Other tab answer"}
             browser.close()
     finally:
         httpd.shutdown()
