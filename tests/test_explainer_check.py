@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from prc.cli import main
 from prc.explainer.check import MAX_SECONDS, behavior_file, verify_board
 
 DATA = Path(__file__).resolve().parent / "data" / "explainer"
@@ -227,6 +228,82 @@ def test_fly_between_equal_texts_is_a_copy_and_passes() -> None:
     cue(board, do="fly", **{"from": "code", "to": "logged"})
 
     verify_board(board, m)
+
+
+@pytest.mark.parametrize("end", ["from", "to"])
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "group-id"])
+def test_board_check_rejects_fly_without_item_endpoints(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], end: str, missing: bool
+) -> None:
+    board = json.loads((DATA.parent / "boards" / "shop.json").read_text())
+    groups = scene(board, "groups")
+    fields = {"from": "total", "to": "disc"}
+    if missing:
+        del fields[end]
+        want = "fly cue needs 'from' and 'to'"
+    else:
+        fields[end] = groups["groups"][0]["id"]
+        want = "fly endpoints must name items"
+    groups["cues"].append({"at": [0, 0.1], "do": "fly", **fields})
+    path = tmp_path / "board.json"
+    path.write_text(json.dumps(board))
+
+    assert main(["board", "check", str(path), "--source", "fixture:shop"]) == 2
+    assert want in capsys.readouterr().err
+
+
+def test_board_check_rejects_arrow_from_row_without_inside_items(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board = json.loads((DATA.parent / "boards" / "shop.json").read_text())
+    groups = scene(board, "groups")
+    for item in groups["groups"][0]["items"]:
+        item["outside"] = True
+    groups["cues"].append({"at": [0, 0.1], "do": "arrow", "from": "total", "to": "disc"})
+    path = tmp_path / "board.json"
+    path.write_text(json.dumps(board))
+
+    assert main(["board", "check", str(path), "--source", "fixture:shop"]) == 2
+    assert "has no inside items" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("shots", "expected"),
+    [
+        (None, 2),
+        ([], 2),
+        ([{"path": "evidence/other.png"}], 2),
+        ([{"path": "evidence/view.png"}], 0),
+    ],
+    ids=["absent", "empty", "mismatch", "match"],
+)
+def test_board_check_requires_matching_screenshot_evidence(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    shots: list[dict[str, str]] | None,
+    expected: int,
+) -> None:
+    board = json.loads((DATA.parent / "boards" / "shop.json").read_text())
+    board["scenes"].append(
+        {
+            "type": "screens",
+            "say": ["One view."],
+            "images": [{"path": "evidence/view.png", "label": "A view"}],
+            "caption": "One view",
+            "source_url": "https://github.com/komaksym/prc/pull/16",
+        }
+    )
+    if shots is not None:
+        board["evidence"] = {"shots": shots}
+    path = tmp_path / "board.json"
+    path.write_text(json.dumps(board))
+
+    assert main(["board", "check", str(path), "--source", "fixture:shop"]) == expected
+    captured = capsys.readouterr()
+    if expected == 0:
+        assert "receipts verified" in captured.out
+    else:
+        assert "'evidence/view.png' is not in evidence.json" in captured.err
 
 
 @pytest.mark.parametrize(

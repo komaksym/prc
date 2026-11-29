@@ -646,18 +646,21 @@ class Checker:
 
     def link(self, i: int, s: dict[str, Any], c: dict[str, Any]) -> None:
         """A fly copies one value; an arrow relates two boxes and moves nothing."""
-        texts = {it["id"]: it["text"] for g in s["groups"] for it in g["items"]}
+        if "from" not in c or "to" not in c:
+            self.fail(f"scene {i}: {c['do']} cue needs 'from' and 'to'")
+            return
         if c["do"] == "fly":
-            a, b = texts.get(c.get("from")), texts.get(c.get("to"))
-            if a is not None and b is not None and a != b:
+            texts = {it["id"]: it["text"] for g in s["groups"] for it in g["items"]}
+            if any(not isinstance(end, str) or end not in texts for end in (c["from"], c["to"])):
+                self.fail(f"scene {i}: fly endpoints must name items")
+                return
+            a, b = texts[c["from"]], texts[c["to"]]
+            if a != b:
                 self.fail(
                     f"scene {i}: fly from {c['from']!r} to {c['to']!r} changes the text from "
                     f"{a!r} to {b!r}, so the box renames mid-flight; "
                     'use an "arrow" cue to relate two different items'
                 )
-            return
-        if "from" not in c or "to" not in c:
-            self.fail(f"scene {i}: arrow cue needs 'from' and 'to'")
             return
         if c["from"] == c["to"]:
             self.fail(f"scene {i}: arrow cue joins {c['from']!r} to itself")
@@ -678,6 +681,11 @@ class Checker:
             if not g.get("row"):
                 continue
             inside = [it["id"] for it in g["items"] if not it.get("outside")]
+            if not inside:
+                self.fail(
+                    f"scene {i}: arrow endpoint {end!r} uses row {g['id']!r} that has no inside items"
+                )
+                continue
             near = inside[-1] if facing else inside[0]
             if end != near:
                 self.fail(
@@ -942,6 +950,11 @@ def verify_board(
         inline = board.get("evidence")
         if isinstance(inline, dict) and "shots" in inline:
             evidence = inline
+    shot_paths = {
+        shot["path"]
+        for shot in (evidence or {}).get("shots", [])
+        if isinstance(shot, dict) and isinstance(shot.get("path"), str)
+    }
     verdicts: dict[int, tuple[str, str]] = {}
     bar_facts: dict[str, Any] = {}
     ck = Checker(m)
@@ -1002,7 +1015,7 @@ def verify_board(
                 x for k in ("ids", "path", "keep") for x in c.get(k, [])
             ]
             for x in named:
-                if x not in ids:
+                if not isinstance(x, str) or x not in ids:
                     ck.fail(f"scene {i}: cue {verb!r} names no such id {x!r}")
             for e in c.get("edges", []) if s["type"] == "graph" else []:
                 if list(e[:2]) not in pairs:
@@ -1130,16 +1143,10 @@ def verify_board(
                         or not isinstance(img.get("label"), str)
                     ):
                         ck.fail(f"scene {i}: each screens image needs a path and a label")
-                    elif evidence is not None:
-                        known = {
-                            sh.get("path")
-                            for sh in evidence.get("shots", [])
-                            if isinstance(sh, dict)
-                        }
-                        if img.get("path") not in known:
-                            ck.fail(
-                                f"scene {i}: {img.get('path')!r} is not in evidence.json; a screens scene may cite only paths in evidence.json"
-                            )
+                    elif img["path"] not in shot_paths:
+                        ck.fail(
+                            f"scene {i}: {img['path']!r} is not in evidence.json; a screens scene may cite only paths in evidence.json"
+                        )
             if not isinstance(s.get("caption"), str) or not s.get("caption", "").strip():
                 ck.fail(f"scene {i}: a screens scene needs a caption saying what changed on screen")
             if not isinstance(s.get("source_url"), str) or not s.get("source_url", "").strip():
