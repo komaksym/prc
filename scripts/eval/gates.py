@@ -7,6 +7,7 @@ Run: uv run python scripts/eval/gates.py eval/runs/<label> [--write]
 Reads outputs/pr<N>/{map.json,board.json,doc.html,video.mp4,card.png,comment.md,card.html,run.json}
 plus packets for the video gate. Prints PASS/FAIL per PR per gate and a summary.
 With --write, stores the table in results.json under the "gates" key.
+Frozen results of retired gates, such as doc_links, stay in each row.
 """
 
 from __future__ import annotations
@@ -305,7 +306,8 @@ def main() -> int:
     if write:
         results_path = run_dir / "results.json"
         results = json.loads(results_path.read_text()) if results_path.exists() else {}
-        results["gates"] = table
+        frozen = results.get("gates", {})
+        results["gates"] = {pr: {**frozen.get(pr, {}), **row} for pr, row in table.items()}
         results_path.write_text(json.dumps(results, indent=2, sort_keys=True))
     failed = [
         f"{pr}/{g}" for pr, row in table.items() for g, cell in row.items() if not cell["pass"]

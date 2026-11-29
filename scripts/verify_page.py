@@ -257,7 +257,11 @@ def main() -> int:
                 rows = [r for r in s["rows"] if not r.get("gap") and "text" in r]
                 path, line, removed = s["file"], rows[k]["num"], rows[k]["op"] == "-"
             else:
-                path, n = s["items"][k]["cite"].rsplit(":", 1)
+                if s["type"] == "groups":
+                    cites = [it["line"] for g in s["groups"] for it in g["items"] if "line" in it]
+                else:
+                    cites = [it["cite"] for it in s["items"]]
+                path, n = cites[k].rsplit(":", 1)
                 line, removed = abs(int(n)), int(n) < 0
             anchor = hashlib.sha256(path.encode()).hexdigest()
             want = f"{pr_url}/files#diff-{anchor}{'L' if removed else 'R'}{line}"
@@ -274,7 +278,10 @@ def main() -> int:
             b.until("document.getElementById('panel').hidden", "panel close")
         checks.append(f"hunk panel and GitHub URL on {len(code)} code scene(s)")
 
-        first = code[0]
+        # The reveal check counts diff rows and list items; group boxes have neither.
+        first = next((i for i in code if scenes[i]["type"] != "groups"), None)
+        if first is None:
+            raise Fail("no diff or list scene to test the code reveal")
         goto(first)
         start = scenes[first]["start"]
         b.run("click", "#play")
