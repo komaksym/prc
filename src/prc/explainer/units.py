@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from prc.explainer.check import CONFIG_EXT, CONFIG_NAMES, behavior_file
+from prc.explainer.check import behavior_file, config_file
 
 Unit = dict[str, Any]
 ROLES = ("code", "ci", "config", "test", "docs", "data")
@@ -29,8 +29,7 @@ def role(f: dict[str, Any]) -> str:
     if path.startswith(".github/workflows/") or name == ".gitlab-ci.yml":
         return "ci"
     if behavior_file(path):
-        ext = "." + name.rsplit(".", 1)[1] if "." in name.lstrip(".") else ""
-        return "config" if ext in CONFIG_EXT or name in CONFIG_NAMES else "code"
+        return "config" if config_file(name) else "code"
     if name.endswith(DOC_EXT) or path.lower().startswith("docs/"):
         return "docs"
     return "data"
@@ -84,8 +83,14 @@ def _symbol_units(f: dict[str, Any], symbols: list[dict[str, Any]]) -> list[Unit
 
 
 def _workflow_units(f: dict[str, Any]) -> list[Unit]:
-    """Split a workflow into its settings, each job's own keys, and each step."""
+    """Split a workflow into its settings, each job's own keys, and each step.
+
+    A step whose label an earlier step already used gets its job, then a count, so two
+    steps never share one unit. The map holds hunks only, so changed lines before the
+    first job or step header of a later hunk keep the label "lines from <start>".
+    """
     blocks: dict[str, list[dict[str, Any]]] = {}
+    steps: set[str] = set()
     for h in f.get("hunks", []):
         lines = h.get("lines", [])
         start = h.get("new_start") or h.get("old_start") or 0
@@ -102,6 +107,13 @@ def _workflow_units(f: dict[str, Any]) -> list[Unit]:
             elif (step := _STEP.match(text)) and (in_jobs or current is None or job):
                 label = step.group(2).strip("'\"")
                 current = f"step {label[:60]}" if label else f"step at line {ln.get('new')}"
+                if current in steps and job:
+                    current = f"{current} in job {job}"
+                base, n = current, 1
+                while current in steps:
+                    n += 1
+                    current = f"{base} #{n}"
+                steps.add(current)
             if current is None:
                 current = f"lines from {start}"
             if ln.get("op") in ("+", "-") and text.strip():

@@ -95,6 +95,52 @@ def test_workflow_splits_into_settings_jobs_and_named_steps() -> None:
     assert {u["role"] for u in units(m)} == {"ci"}
 
 
+def test_workflow_keeps_repeated_step_names_apart() -> None:
+    text = [
+        "jobs:",
+        "  lint:",
+        "    steps:",
+        "      - uses: actions/checkout@v4",
+        "  test:",
+        "    steps:",
+        "      - uses: actions/checkout@v4",
+        "      - uses: actions/checkout@v4",
+    ]
+    lines = [{"op": "+", "new": n, "old": None, "text": t} for n, t in enumerate(text, 1)]
+    m = {
+        "files": [
+            {
+                "path": ".github/workflows/ci.yml",
+                "status": "added",
+                "kind": "config",
+                "hunks": [{"old_start": 0, "new_start": 1, "lines": lines}],
+            }
+        ],
+        "symbols": [],
+    }
+    found = {u["name"]: [ln["new"] for ln in u["lines"]] for u in units(m)}
+    assert found == {
+        "settings": [1],
+        "job lint": [2, 3],
+        "step actions/checkout@v4": [4],
+        "job test": [5, 6],
+        "step actions/checkout@v4 in job test": [7],
+        "step actions/checkout@v4 in job test #2": [8],
+    }
+
+
+@pytest.mark.parametrize(
+    "path", ["web/tsconfig.build.json", "requirements-dev.txt", "Dockerfile.ci"]
+)
+def test_manifests_are_config(path: str) -> None:
+    lines = [{"op": "+", "new": 1, "old": None, "text": "x"}]
+    m = {
+        "files": [{"path": path, "status": "added", "kind": "code", "hunks": [{"lines": lines}]}],
+        "symbols": [],
+    }
+    assert [u["role"] for u in units(m)] == ["config"]
+
+
 def _complete(m: dict[str, Any]) -> list[dict[str, Any]]:
     """One entry per code or CI unit, one shared entry per test, docs or data role."""
     reading: list[dict[str, Any]] = []

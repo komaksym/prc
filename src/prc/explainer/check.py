@@ -389,6 +389,17 @@ VERBS: dict[str, set[str]] = {
 NEEDS = {"list": "items", "receipt": "rows"}
 
 
+def config_file(name: str) -> bool:
+    """A lowercase file name that configures software: manifests, build files, settings."""
+    ext = "." + name.rsplit(".", 1)[1] if "." in name.lstrip(".") else ""
+    return (
+        ext in CONFIG_EXT
+        or name in CONFIG_NAMES
+        or name.startswith("dockerfile")
+        or re.fullmatch(r"tsconfig.*\.json|requirements.*\.txt|\.env\..*example", name) is not None
+    )
+
+
 def behavior_file(path: str) -> bool:
     """Code, CI workflows and config: the files whose change alters what the software does.
 
@@ -403,13 +414,7 @@ def behavior_file(path: str) -> bool:
         return False
     if re.fullmatch(r"test_.*\.py|.*_test\.\w+|.*\.(test|spec)\.\w+", name):
         return False
-    if (
-        name in CONFIG_NAMES
-        or name.startswith("dockerfile")
-        or re.fullmatch(r"tsconfig.*\.json|requirements.*\.txt|\.env\..*example", name)
-    ):
-        return True
-    return ext in CODE_EXT or ext in CONFIG_EXT
+    return config_file(name) or ext in CODE_EXT
 
 
 def shown_files(board: dict[str, Any]) -> set[str]:
