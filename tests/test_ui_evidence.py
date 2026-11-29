@@ -1,11 +1,9 @@
-"""Real UI evidence: PR body images, UI detection, notice, screens checks, page."""
+"""Prepared UI evidence, screens checks, and page and player rendering."""
 
 from __future__ import annotations
 
 import base64
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -17,131 +15,31 @@ PNG = base64.b64decode(
 )
 
 
-class _Handler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802
-        if self.path in ("/a.png", "/b.png"):
-            self.send_response(200)
-            self.send_header("Content-Type", "image/png")
-            self.send_header("Content-Length", str(len(PNG)))
-            self.end_headers()
-            self.wfile.write(PNG)
-        elif self.path == "/page.html":
-            body = b"<html><body>not an image</body></html>"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        else:
-            self.send_response(404)
-            self.end_headers()
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("shot.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>'),
+        ("shot.png", b'<svg xmlns="http://www.w3.org/2000/svg"/>'),
+        ("shot.html", b"<html><title>Screenshot notes</title></html>"),
+        ("shot.html", PNG),
+    ],
+)
+def test_copy_shots_rejects_non_raster_evidence(tmp_path: Path, name: str, data: bytes) -> None:
+    from prc.explainer.evidence import copy_shots
 
-    def log_message(self, *args: Any) -> None:
-        pass
+    prepared = tmp_path / "prepared"
+    (prepared / "evidence").mkdir(parents=True)
+    (prepared / "evidence" / name).write_bytes(data)
+    image = {"path": name, "label": "After"}
+    board = {"scenes": [{"type": "screens", "images": [image]}]}
+    out = tmp_path / "out"
 
+    with pytest.raises(ValueError, match="Expected a PNG, JPEG, GIF, or WebP screenshot") as exc:
+        copy_shots(board, prepared, out)
 
-def _serve() -> tuple[HTTPServer, str]:
-    srv = HTTPServer(("127.0.0.1", 0), _Handler)
-    port = srv.server_address[1]
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    return srv, f"http://127.0.0.1:{port}"
-
-
-def _map(paths: list[str]) -> dict[str, Any]:
-    return {
-        "pr": "acme/shop#12",
-        "title": "T",
-        "author": "a",
-        "url": "https://github.com/acme/shop/pull/12",
-        "base_sha": "0" * 40,
-        "head_sha": "1" * 40,
-        "files": [{"path": p, "status": "modified"} for p in paths],
-    }
-
-
-def test_collect_two_images_and_skips_non_image(tmp_path: Path) -> None:
-    from prc.explainer.evidence import collect
-
-    srv, base = _serve()
-    try:
-        body = (
-            f"Before ![first]({base}/a.png) after\n"
-            f'<img alt="second" src="{base}/b.png">\n'
-            f"See [{base}/page.html]({base}/page.html) for notes.\n"
-        )
-        ev = collect({"body": body}, _map(["x.py"]), tmp_path)
-        assert len(ev["shots"]) == 2
-        assert all((tmp_path / "evidence" / s["path"]).exists() for s in ev["shots"])
-        assert ev["shots"][0]["source"] == "pr-body"
-        assert ev["shots"][0]["source_url"] == f"{base}/a.png"
-    finally:
-        srv.shutdown()
-
-
-def test_ui_change_false_for_pure_python(tmp_path: Path) -> None:
-    from prc.explainer.evidence import collect
-
-    ev = collect({"body": "no images"}, _map(["src/app.py"]), tmp_path)
-    # /tmp write is outside the checkout; use tmp_path style cleanup manually.
-    assert ev["ui_change"] is False
-    assert ev["reasons"] == []
-    assert ev["notice"] is None
-
-
-def test_preview_link_in_a_comment_becomes_a_real_chrome_shot(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """A preview link in a PR comment yields one real browser screenshot shot."""
-    from prc.explainer import evidence
-
-    comment = "Preview ready: https://pr-42-acme.hf.space/app, have a look."
-    assert evidence.extract_preview_urls(comment) == ["https://pr-42-acme.hf.space/app"]
-
-    srv, base = _serve()
-    try:
-        # The host match only accepts preview hosts; point it at the local page so
-        # Chrome takes a real screenshot of a real served page.
-        found: list[str] = []
-
-        def local_preview(text: str) -> list[str]:
-            found.extend(evidence._PREVIEW.findall(text))
-            return [f"{base}/page.html"]
-
-        monkeypatch.setattr(evidence, "extract_preview_urls", local_preview)
-        ev = evidence.collect(
-            {"body": "no images", "comments": [{"body": comment}]},
-            _map(["nicegui/elements/stepper.py"]),
-            tmp_path,
-        )
-    finally:
-        srv.shutdown()
-    assert [u.rstrip(",") for u in found] == ["https://pr-42-acme.hf.space/app"]
-    assert [s["source"] for s in ev["shots"]] == ["preview"]
-    shot = tmp_path / "evidence" / ev["shots"][0]["path"]
-    assert evidence.is_real_image(shot.read_bytes())
-    assert ev["notice"] is None
-
-
-def test_dead_preview_link_leaves_the_notice(tmp_path: Path, monkeypatch: Any) -> None:
-    """A preview link that does not answer adds no shot, so the notice stays."""
-    from prc.explainer import evidence
-
-    monkeypatch.setattr(evidence, "extract_preview_urls", lambda text: ["http://127.0.0.1:9/none"])
-    ev = evidence.collect({"body": "x"}, _map(["nicegui/elements/stepper.py"]), tmp_path)
-    assert ev["shots"] == []
-    assert ev["notice"] == evidence.NOTICE
-    assert not list((tmp_path / "evidence").glob("shot-*"))
-
-
-def test_notice_set_for_ui_without_media(tmp_path: Path) -> None:
-    from prc.explainer.evidence import NOTICE, collect
-
-    ev = collect({"body": "no images here"}, _map(["nicegui/elements/stepper.py"]), tmp_path)
-    assert ev["ui_change"] is True
-    assert ev["reasons"] == ["nicegui/elements/stepper.py"]
-    assert ev["shots"] == []
-    assert ev["notice"] == NOTICE
+    assert name in str(exc.value)
+    assert "src" not in image
+    assert not (out / "evidence" / name).exists()
 
 
 def test_game_screens_and_stylesheets_count_as_ui() -> None:
