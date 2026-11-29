@@ -17,7 +17,7 @@ from prc.explainer import doctor
 SENTINEL_TOKEN = "ghp_TESTSENTINEL9x8y7z"
 
 
-def test_installed_skill_reports_the_five_product_outputs(tmp_path: Path) -> None:
+def test_installed_skill_reports_the_three_product_outputs(tmp_path: Path) -> None:
     installed = subprocess.run(
         [sys.executable, "-m", "prc.cli", "skill", "install", "claude", "--dest", str(tmp_path)],
         capture_output=True,
@@ -29,7 +29,7 @@ def test_installed_skill_reports_the_five_product_outputs(tmp_path: Path) -> Non
     handoff = text.split("## 9.", 1)[1]
     for name in ("video.mp4", "page.html", "infographic.png"):
         assert name in handoff, name
-    for name in ("map.html", "doc.html"):
+    for name in ("map.html", "doc.html", "card.png", "comment.md"):
         assert name not in handoff, name
 
 

@@ -20,7 +20,8 @@ Inspect decoded video frames from the exact video.
 
 Repeat stored-source generation with `--map` and the matching pinned `--git-dir`.
 Require `map_source: stored` and identical source revisions.
-Reject invalid receipt boards through the real CLI and preserve their failure records.
+Reject invalid receipt boards through the real CLI. The CLI exits before it writes `run.json`.
+Keep its exit status and stderr as the failure record.
 Run `bash scripts/verify-release.sh` before release readiness claims.
 
 ## Limits

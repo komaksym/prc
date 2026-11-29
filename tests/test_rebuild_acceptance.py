@@ -21,7 +21,7 @@ EXPECTED_OUTPUTS = (
 )
 
 
-@pytest.mark.parametrize("missing", [None, "page.html", "video.mp4", "infographic.png"])
+@pytest.mark.parametrize("missing", [None, *EXPECTED_OUTPUTS])
 def test_rebuild_records_current_outputs_with_relative_cli_and_wheel(
     tmp_path: Path, missing: str | None
 ) -> None:

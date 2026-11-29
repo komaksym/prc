@@ -197,11 +197,7 @@ def _diff_board(
 
 
 def test_callout_leaves_code_uncovered_v5a_v5b(tmp_path: Path) -> None:
-    import shutil
-
     pw = pytest.importorskip("playwright.sync_api")
-    if not shutil.which("ffmpeg"):
-        pytest.skip("ffmpeg not on PATH")
     from prc.explainer.check import verify_board
     from prc.explainer.render import render
     from prc.explainer.voice import NoneBackend
