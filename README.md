@@ -134,8 +134,9 @@ uv run prc listen artifacts/explain/<run>
 
 It transcribes the video's voice with Parakeet through Muesli's `muesli-cli` when Muesli is installed, or with Whisper base when `openai-whisper` is.
 First it checks the recognizer on planted controls: clear and garbled readings of the same code names, in the run's own voice.
-It exits 1 when a code name is heard fewer times than it is said, or when the controls fail.
+It exits 1 when a code name is heard fewer times than it is said, a match remains inconclusive, or the controls fail.
 `listening.json` records the recognizer, its model and version, the transcript and every code name's verdict.
+If too many transcript spans overlap to resolve a match within the search limit, the report lists that name under `inconclusive`.
 It also records the planted-control verdict. A recognizer pass does not decide human pacing or tone.
 Review the narration by ear and inspect the selected image before you post it.
 

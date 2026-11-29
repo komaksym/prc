@@ -25,8 +25,10 @@ import json
 import os
 import signal
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -158,10 +160,34 @@ def _read_pidfile(path: Path) -> dict[str, Any] | None:
 
 
 def _write_pidfile(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp = Path(handle.name)
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+        tmp.replace(path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def _reap_unregistered_child(proc: subprocess.Popen[bytes]) -> None:
+    # This Popen owns the child directly. No pidfile is needed to signal it.
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
 
 
 def _http_get(url: str, timeout: float = 5.0) -> tuple[int, bytes]:
@@ -259,6 +285,15 @@ def main() -> int:
     with pidfile.with_name(pidfile.name + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
+            mode = pidfile.lstat().st_mode
+        except FileNotFoundError:
+            pass
+        except OSError as err:
+            _refuse(f"cannot inspect supervisor pidfile {pidfile}: {err}")
+        else:
+            if not stat.S_ISREG(mode):
+                _refuse(f"supervisor pidfile {pidfile} must be a regular file")
+        try:
             if args.stop:
                 return _stop_pidfile(pidfile)
             return _handoff(args, pidfile, record_dir)
@@ -353,23 +388,29 @@ def _handoff(args: argparse.Namespace, pidfile: Path, record_dir: Path) -> int:
                 env=env,
             )
         pid = int(proc.pid)
-        started = _wait_for_process_start(proc, cmd)
-        if started is None:
-            proc.terminate()
-            proc.wait(timeout=5)
-            _refuse(f"cannot record supervised hub identity for pid {pid}")
-        _write_pidfile(
-            pidfile,
-            {
-                "pid": pid,
-                "port": port,
-                "url": url,
-                "study": str(study),
-                "log": str(log_path),
-                "executable": sys.executable,
-                "started": started,
-            },
-        )
+        registered = False
+        try:
+            started = _wait_for_process_start(proc, cmd)
+            if started is None:
+                _refuse(f"cannot record supervised hub identity for pid {pid}")
+            _write_pidfile(
+                pidfile,
+                {
+                    "pid": pid,
+                    "port": port,
+                    "url": url,
+                    "study": str(study),
+                    "log": str(log_path),
+                    "executable": sys.executable,
+                    "started": started,
+                },
+            )
+            registered = True
+        except OSError as err:
+            _refuse(f"cannot register supervised hub pid {pid} at {pidfile}: {err}")
+        finally:
+            if not registered:
+                _reap_unregistered_child(proc)
         print(
             f"started supervised hub pid {pid} at {url} (log {log_path})",
             file=sys.stderr,

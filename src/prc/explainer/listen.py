@@ -27,6 +27,7 @@ from prc.explainer.voice import Backend, VoiceError, select
 
 MUESLI_APP_CLI = Path("/Applications/Muesli.app/Contents/MacOS/muesli-cli")
 INSTALL_HINT = "Install Muesli (it ships muesli-cli) or run `pip install openai-whisper`."
+SPAN_SEARCH_BUDGET = 100_000
 
 NUMBERS = {
     w: str(n)
@@ -81,6 +82,7 @@ class TokenCheck:
     expect: str
     said: int
     heard: int
+    inconclusive: bool = False
 
     @property
     def ok(self) -> bool:
@@ -93,11 +95,47 @@ def _words(text: str) -> list[str]:
     return [NUMBERS.get(w, w) for w in words if w and w != "dot"]
 
 
-def _can_match_all(candidates: list[tuple[int, int, str]], demand: Counter[str]) -> bool:
+def _span_groups(
+    candidates: list[tuple[int, int, str]], demand: Counter[str]
+) -> list[tuple[Counter[str], list[tuple[int, int, str]]]]:
+    parents = {spelling: spelling for spelling in demand}
+
+    def root(spelling: str) -> str:
+        while spelling != parents[spelling]:
+            parents[spelling] = parents[parents[spelling]]
+            spelling = parents[spelling]
+        return spelling
+
+    # Candidates arrive in start order. The furthest-reaching interval
+    # represents all active intervals, which overlap at the current start.
+    # A spelling shares one parent across all its occurrences.
+    furthest_end = 0
+    furthest_spelling = ""
+    for start, end, spelling in candidates:
+        if start < furthest_end:
+            parents[root(spelling)] = root(furthest_spelling)
+        if end > furthest_end:
+            furthest_end = end
+            furthest_spelling = spelling
+
+    groups: dict[str, tuple[Counter[str], list[tuple[int, int, str]]]] = {}
+    for spelling, count in demand.items():
+        group = root(spelling)
+        if group not in groups:
+            groups[group] = Counter(), []
+        groups[group][0][spelling] = count
+    for candidate in candidates:
+        groups[root(candidate[2])][1].append(candidate)
+    return list(groups.values())
+
+
+def _can_match_all(candidates: list[tuple[int, int, str]], demand: Counter[str]) -> bool | None:
     """Find a complete assignment of nonoverlapping spans."""
     spans: dict[str, list[tuple[int, int]]] = {spelling: [] for spelling in demand}
     for start, end, spelling in candidates:
         spans[spelling].append((start, end))
+    if any(len(spans[spelling]) < count for spelling, count in demand.items()):
+        return False
 
     # Equal spellings have equal character lengths, so their spans end in
     # start order. Taking the first available span of a chosen spelling
@@ -105,7 +143,14 @@ def _can_match_all(candidates: list[tuple[int, int, str]], demand: Counter[str])
     choices = list(spans.values())
     pending = [(0, tuple(demand.values()))]
     seen = set(pending)
+    budget = SPAN_SEARCH_BUDGET
+    width = len(choices)
     while pending:
+        # Charge for the scan and for each count tuple built. This also
+        # bounds memory when a wide search generates many pending states.
+        budget -= width
+        if budget < 0:
+            return None
         position, remaining = pending.pop()
         next_spans = []
         for index, count in enumerate(remaining):
@@ -125,6 +170,9 @@ def _can_match_all(candidates: list[tuple[int, int, str]], demand: Counter[str])
             earliest_end = min(end for _, end, _ in next_spans)
             for start, end, index in next_spans:
                 if start < earliest_end:
+                    budget -= width
+                    if budget < 0:
+                        return None
                     counts = remaining[:index] + (remaining[index] - 1,) + remaining[index + 1 :]
                     state = (end, counts)
                     if state not in seen:
@@ -173,15 +221,28 @@ def check_tokens(board: dict[str, Any], transcript: str) -> list[TokenCheck]:
         used.update(span)
         heard[spelling] += 1
 
-    if heard != demand and _can_match_all(candidates, demand):
-        heard = demand.copy()
+    inconclusive: set[str] = set()
+    if heard != demand:
+        for group_demand, group_candidates in _span_groups(candidates, demand):
+            if all(heard[spelling] == count for spelling, count in group_demand.items()):
+                continue
+            matched_all = _can_match_all(group_candidates, group_demand)
+            if matched_all is True:
+                for spelling, count in group_demand.items():
+                    heard[spelling] = count
+            elif matched_all is None:
+                inconclusive.update(group_demand)
 
     checks = []
     for token, count in said.items():
         spelling = expected[token]
         matched = min(count, heard[spelling])
         heard[spelling] -= matched
-        checks.append(TokenCheck(token, spelling, count, matched))
+        checks.append(
+            TokenCheck(
+                token, spelling, count, matched, matched < count and spelling in inconclusive
+            )
+        )
     return checks
 
 
@@ -275,9 +336,13 @@ def calibrate(engine: Engine, voice: Backend, work: Path) -> dict[str, Any]:
     good = check_tokens(board, heard["good"])
     bad = check_tokens(board, heard["bad"])
     return {
-        "passed": all(c.ok for c in good) and not any(c.ok for c in bad),
+        "passed": all(c.ok for c in good) and not any(c.ok or c.inconclusive for c in bad),
         "good": {"said": speakable(GOOD), "heard": heard["good"], "ok": [c.ok for c in good]},
         "bad": {"said": BAD, "heard": heard["bad"], "ok": [c.ok for c in bad]},
+        "inconclusive": {
+            "good": [c.token for c in good if c.inconclusive],
+            "bad": [c.token for c in bad if c.inconclusive],
+        },
     }
 
 
@@ -303,7 +368,8 @@ def listen(folder: Path, choice: str = "auto") -> dict[str, Any]:
         "calibration": calibration,
         "transcript": transcript,
         "tokens": [dataclasses.asdict(c) | {"ok": c.ok} for c in checks],
-        "lost": [c.token for c in checks if not c.ok],
+        "lost": [c.token for c in checks if not c.ok and not c.inconclusive],
+        "inconclusive": [c.token for c in checks if c.inconclusive],
         "passed": calibration["passed"] and all(c.ok for c in checks),
     }
     (folder / "listening.json").write_text(json.dumps(report, indent=2) + "\n")

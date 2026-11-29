@@ -36,11 +36,13 @@ def test_failed_release_runs_keep_separate_evidence(tmp_path: Path, offline: boo
     uv.write_text(
         "#!/bin/sh\n"
         'if [ "$*" = "cache dir" ]; then dirname "$0"; exit 0; fi\n'
-        'echo "stopped-before-sync HF=${HF_HUB_OFFLINE:-unset} Whisper=${PRC_WHISPER_OFFLINE:-unset}" >&2\n'
+        "sh -c 'echo \"stopped-before-sync uv=${UV_OFFLINE:-unset} "
+        "HF=${HF_HUB_OFFLINE:-unset} Whisper=${PRC_WHISPER_OFFLINE:-unset}\" >&2'\n"
         "exit 17\n"
     )
     uv.chmod(0o755)
     env = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}"}
+    env.pop("UV_OFFLINE", None)
     env.pop("HF_HUB_OFFLINE", None)
     env.pop("PRC_WHISPER_OFFLINE", None)
     proof = root / "artifacts/release/verify"
@@ -53,7 +55,8 @@ def test_failed_release_runs_keep_separate_evidence(tmp_path: Path, offline: boo
     logs = list(proof.rglob("sync.log"))
     assert len(logs) == 2, f"expected two preserved run logs, found {logs}"
     setting = "1" if offline else "unset"
-    assert all(f"HF={setting} Whisper={setting}" in log.read_text() for log in logs)
+    uv_setting = "true" if offline else "unset"
+    assert all(f"uv={uv_setting} HF={setting} Whisper={setting}" in log.read_text() for log in logs)
     for path in proof.glob("run-*/checkout.txt"):
         checkout = Path(path.read_text().strip())
         assert (checkout / "tests/test_card_receipts.py").read_text() == test.read_text()

@@ -109,6 +109,7 @@ class StudySession:
             return
         if _now() - float(started) >= DEADLINE_SECONDS:
             trial["state"] = "timed_out"
+            trial.pop("draft_writers", None)
             trial["ended_at"] = float(started) + DEADLINE_SECONDS
             self.state["active_trial"] = None
             self.persist()
@@ -218,6 +219,7 @@ class StudySession:
         *,
         exposure: object = None,
         exposure_changes: object = None,
+        draft: object = None,
     ) -> None:
         self._sweep_deadline()
         active_id = self.state.get("active_trial")
@@ -225,13 +227,29 @@ class StudySession:
             raise SessionError("no active trial to save into")
         if trial_id != active_id:
             raise SessionError("stale reading request")
+        self._apply_answers(
+            self._trial(active_id), answers, confidence, exposure, exposure_changes, draft
+        )
+        self.persist()
+
+    def _apply_answers(
+        self,
+        trial: dict[str, Any],
+        answers: object,
+        confidence: object,
+        exposure: object,
+        exposure_changes: object,
+        draft: object,
+    ) -> None:
         if not isinstance(answers, dict):
             raise SessionError("answers must be an object")
         if not isinstance(confidence, dict):
             raise SessionError("confidence must be an object")
-        trial = self._trial(active_id)
-        if exposure_changes is not None and exposure_changes != {}:
-            exposure = self._merge_exposure(trial, exposure_changes)
+        if exposure_changes is not None and not isinstance(exposure_changes, dict):
+            raise SessionError("invalid cross-tool exposure changes")
+        changes = exposure_changes if exposure_changes is not None else {}
+        if changes:
+            exposure = self._merge_exposure(trial, changes)
         questions = self._questions(trial)
         qids = {q["qid"] for q in questions}
         unknown = set(answers) - qids
@@ -255,15 +273,27 @@ class StudySession:
             for v in confidence.values()
         ):
             raise SessionError("confidence must be between 0 and 100")
-        if exposure is not None:
-            if (
-                not isinstance(exposure, dict)
-                or not isinstance(exposure.get("saw_other_aid"), bool)
-                or not isinstance(exposure.get("note", ""), str)
+        if exposure is not None and (
+            not isinstance(exposure, dict)
+            or not isinstance(exposure.get("saw_other_aid"), bool)
+            or not isinstance(exposure.get("note", ""), str)
+        ):
+            raise SessionError("exposure draft requires a checkbox value and an optional text note")
+        if draft is not None:
+            self._check_draft(trial, draft, answers, confidence, changes)
+        else:
+            writers = trial.get("draft_writers", {})
+            exposure_fields = tuple(changes)
+            if exposure is not None and not changes:
+                exposure_fields = ("saw_other_aid", "note")
+            for group, fields in (
+                ("answers", answers),
+                ("confidence", confidence),
+                ("exposure_changes", exposure_fields),
             ):
-                raise SessionError(
-                    "exposure draft requires a checkbox value and an optional text note"
-                )
+                for field in fields:
+                    writers.get(group, {}).pop(field, None)
+        if exposure is not None:
             trial["cross_exposure_draft"] = {
                 "saw_other_aid": exposure["saw_other_aid"],
                 "note": exposure.get("note", ""),
@@ -274,7 +304,45 @@ class StudySession:
                 trial["confidence"].pop(qid, None)
             else:
                 trial["confidence"][qid] = value
-        self.persist()
+
+    def _check_draft(
+        self,
+        trial: dict[str, Any],
+        draft: object,
+        answers: dict[str, Any],
+        confidence: dict[str, Any],
+        exposure_changes: dict[str, Any],
+    ) -> None:
+        if (
+            not isinstance(draft, dict)
+            or not isinstance(draft.get("writer"), str)
+            or not draft["writer"]
+            or not isinstance(draft.get("base"), dict)
+        ):
+            raise SessionError("invalid browser draft")
+        writer = draft["writer"]
+        writers = trial.get("draft_writers", {})
+        groups = (
+            ("answers", answers, trial["answers"]),
+            ("confidence", confidence, trial["confidence"]),
+            ("exposure_changes", exposure_changes, self._merge_exposure(trial, {})),
+        )
+        for group, changes, saved in groups:
+            base = draft["base"].get(group)
+            if not isinstance(base, dict) or base.keys() != changes.keys():
+                raise SessionError("invalid browser draft fields")
+            for field in changes:
+                if saved.get(field) != base[field] and writers.get(group, {}).get(field) != writer:
+                    raise SessionError(
+                        "A field you edited changed in another tab. Copy your pending edits, "
+                        "then reload and compare them with the saved values before submitting."
+                    )
+        # A retry may have lost its response after the write committed.
+        for group, changes, _ in groups:
+            if changes:
+                trial.setdefault("draft_writers", {}).setdefault(group, {}).update(
+                    dict.fromkeys(changes, writer)
+                )
 
     @staticmethod
     def _merge_exposure(trial: dict[str, Any], changes: object) -> dict[str, Any]:
@@ -318,10 +386,18 @@ class StudySession:
         )
         if not isinstance(exposure, dict) or not isinstance(exposure.get("saw_other_aid"), bool):
             raise SessionError("cross-tool exposure report is required at completion")
-        if "answers" in report or "confidence" in report:
-            self.save_answers(report.get("answers", {}), report.get("confidence", {}), active_id)
+        if "answers" in report or "confidence" in report or report.get("draft") is not None:
+            self._apply_answers(
+                trial,
+                report.get("answers", {}),
+                report.get("confidence", {}),
+                None,
+                report.get("exposure_changes") if report.get("draft") is not None else None,
+                report.get("draft"),
+            )
         trial["cross_exposure_submit"] = exposure
         trial.pop("cross_exposure_draft", None)
+        trial.pop("draft_writers", None)
         trial["state"] = outcome
         trial["ended_at"] = _now()
         self.state["started_at"] = None
@@ -571,6 +647,7 @@ def serve(study_dir: Path, port: int = 0) -> tuple[HTTPServer, str]:
                     str(payload.get("trial_id", "")),
                     exposure=payload.get("cross_tool_exposure"),
                     exposure_changes=payload.get("exposure_changes"),
+                    draft=payload.get("draft"),
                 )
                 self._json(200, s.public_state())
                 return

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from bisect import bisect_left
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -152,6 +153,67 @@ def test_overlapping_names_use_distinct_occurrences_when_available() -> None:
         ("alpha_bravo", 1),
         ("alpha_alpha", 1),
     ]
+
+
+def test_independent_span_groups_do_not_multiply_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    stems = [
+        "account",
+        "asset",
+        "bucket",
+        "cache",
+        "client",
+        "comment",
+        "device",
+        "event",
+        "folder",
+        "graph",
+        "invoice",
+        "message",
+    ]
+    names = [name for stem in [*stems, "missing"] for name in (f"load_{stem}", f"{stem}_state")]
+    board = _board("Inspect " + ", ".join(f"`{name}`" for name in names) + ".")
+    segments = [f"load {stem} state" for stem in stems]
+    transcript = " then ".join([*segments, "load missing state", *segments])
+    lookups = 0
+
+    def counted_bisect(*args: Any, **kwargs: Any) -> int:
+        nonlocal lookups
+        lookups += 1
+        assert lookups < 5_000
+        return bisect_left(*args, **kwargs)
+
+    monkeypatch.setattr(listen, "bisect_left", counted_bisect)
+    assert [check.token for check in check_tokens(board, transcript) if not check.ok] == [
+        "load_missing"
+    ]
+    assert all(check.ok for check in check_tokens(board, transcript + " then load missing state"))
+
+
+def test_inconclusive_span_search_is_recorded_in_cli_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from prc.cli import main
+
+    board = _board("Say `alpha_bravo` and `alpha_alpha`.")
+    (tmp_path / "board.json").write_text(json.dumps(board))
+    (tmp_path / "run.json").write_text('{"voice":"fixture"}')
+    (tmp_path / "narration.wav").touch()
+    engine = listen.Engine(
+        "fixture", "fixture", "fixture", lambda _: "alpha alpha bravo alpha alpha alpha"
+    )
+    monkeypatch.setattr(listen, "find_engine", lambda _: engine)
+    monkeypatch.setattr(listen, "select", lambda _: object())
+    monkeypatch.setattr(listen, "calibrate", lambda *_: {"passed": True})
+    monkeypatch.setattr(listen, "SPAN_SEARCH_BUDGET", 0, raising=False)
+
+    assert main(["listen", str(tmp_path)]) == 1
+    output = capsys.readouterr()
+    assert json.loads(output.out)["inconclusive"] == ["alpha_bravo"]
+    assert "alpha_bravo" in output.err
+    report = json.loads((tmp_path / "listening.json").read_text())
+    assert report["inconclusive"] == ["alpha_bravo"]
+    assert report["lost"] == []
+    assert report["passed"] is False
 
 
 def test_missing_recorded_backend_is_a_cli_error(

@@ -7,11 +7,85 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "handoff_study_hub.py"
+
+
+@pytest.mark.parametrize("failure", ["directory", "write", "rename"])
+def test_failed_pidfile_registration_leaves_no_hub(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    from paired_builder import build_manifest
+    from prc.evaluation import kit
+
+    handoff = runpy.run_path(str(SCRIPT))
+    study = tmp_path / "study"
+    kit.prepare_study(build_manifest(tmp_path / "fixture", pairs=2).manifest, study)
+    pidfile = tmp_path / "hub.pid"
+    if failure == "directory":
+        pidfile.mkdir()
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise OSError(f"injected pidfile {failure} failure")
+
+    if failure == "write":
+        monkeypatch.setattr(handoff["json"], "dump", fail)
+        monkeypatch.setattr(Path, "write_text", fail)
+    elif failure == "rename":
+        monkeypatch.setattr(Path, "replace", fail)
+
+    children = []
+    popen = subprocess.Popen
+
+    def track_child(command: list[str], *args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        child: subprocess.Popen[Any] = popen(command, *args, **kwargs)
+        if command[1:4] == ["-m", "prc.cli", "eval-session"]:
+            children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", track_child)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SCRIPT),
+            str(study),
+            "--pidfile",
+            str(pidfile),
+            "--record-dir",
+            str(tmp_path),
+        ],
+    )
+    try:
+        error = None
+        try:
+            handoff["main"]()
+        except (OSError, SystemExit) as exc:
+            error = exc
+        if failure == "directory":
+            assert not children
+            assert pidfile.is_dir()
+        else:
+            assert len(children) == 1
+            assert children[0].poll() is not None
+            assert not pidfile.exists()
+        assert not list(tmp_path.glob("*.tmp"))
+        assert isinstance(error, SystemExit) and error.code == 1
+        out = capsys.readouterr()
+        assert not out.out
+        assert "HANDOFF REFUSED" in out.err and str(pidfile) in out.err
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
 
 
 @pytest.mark.parametrize("operation", ["start", "stop"])

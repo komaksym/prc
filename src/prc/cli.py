@@ -306,7 +306,12 @@ def _main(argv: list[str] | None = None) -> int:
             print("prc: the recognizer failed its planted controls", file=sys.stderr)
         for token in checked["lost"]:
             print(f"prc: the narration loses {token}", file=sys.stderr)
-        summary = {k: checked[k] for k in ("engine", "lost", "passed")}
+        for token in checked["inconclusive"]:
+            print(
+                f"prc: the listening check could not resolve overlapping matches for {token}",
+                file=sys.stderr,
+            )
+        summary = {k: checked[k] for k in ("engine", "lost", "inconclusive", "passed")}
         print(json.dumps(summary | {"report": str(args.folder / "listening.json")}, indent=2))
 
         return 0 if checked["passed"] else 1

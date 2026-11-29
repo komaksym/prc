@@ -53,6 +53,9 @@ Each reading has a 20-minute server clock that continues across page refreshes a
 
 The service reveals only the next identity before timing starts.
 It reveals the assigned aid and questions after timing starts.
+The browser saves edited fields during the reading.
+If another tab saves a different value for the same field, copy your pending edits before you reload.
+Compare them with the saved values before submitting.
 A familiarity report refuses the timed reading and retains that outcome as unknown.
 It does not replace the PR. Missing outcomes stay in analysis.
 

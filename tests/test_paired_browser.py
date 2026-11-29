@@ -5,7 +5,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import sync_playwright
+import pytest
+from playwright.sync_api import Route, sync_playwright
 
 from prc.evaluation import kit, session
 from prc.evaluation.assets import study_page
@@ -66,6 +67,70 @@ def test_stale_tab_saves_and_submits_only_its_edits(make_paired: Any, tmp_path: 
                 "note": "Second tab's note",
             }
             stale.screenshot(path=tmp_path / "stale-tab-submitted.png")
+            browser.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.mark.parametrize("failure", ["rejected", "response_lost", "superseded_after_loss"])
+def test_failed_draft_retry_respects_newer_answers(
+    make_paired: Any, tmp_path: Path, failure: str
+) -> None:
+    fixture = make_paired(pairs=1)
+    kit.prepare_study(fixture.manifest, fixture.study)
+    httpd, url = session.serve(fixture.study)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            old = browser.new_page()
+            old.on("dialog", lambda dialog: dialog.accept())
+            old.goto(url)
+            old.locator("#prepare").click()
+            old.locator("#start").click()
+            newer = browser.new_page()
+            newer.goto(url)
+            assert newer.locator("#answer-q2").input_value() == ""
+
+            def fail_once(route: Route) -> None:
+                if failure != "rejected":
+                    assert route.fetch().ok
+                    route.abort()
+                else:
+                    route.fulfill(status=503, json={"error": "Temporary autosave failure"})
+
+            old.route("**/api/answers", fail_once, times=1)
+            old.locator("#answer-q2").fill("Unacknowledged answer")
+            old.get_by_text("Save failed", exact=False).wait_for()
+            path = fixture.study / "session.json"
+            trial_id = json.loads(path.read_text())["active_trial"]
+
+            if failure == "response_lost":
+                old.locator("#answer-q2").fill("Edited after response loss")
+                old.get_by_text("Saved", exact=True).wait_for()
+                assert json.loads(path.read_text())["trials"][trial_id]["answers"] == {
+                    "q2": "Edited after response loss"
+                }
+            else:
+                if failure == "superseded_after_loss":
+                    newer.reload()
+                    assert newer.locator("#answer-q2").input_value() == "Unacknowledged answer"
+                newer.locator("#answer-q2").fill("Newer saved answer")
+                newer.get_by_text("Saved", exact=True).wait_for()
+                with old.expect_response("**/api/answers") as autosave:
+                    old.locator("#answer-q3").fill("Unrelated pending answer")
+                assert autosave.value.status == 409
+                with old.expect_response("**/api/submit") as submit:
+                    old.locator("#submit").click()
+                assert submit.value.status == 409
+                old.get_by_text("Copy your pending edits", exact=False).wait_for()
+                assert old.locator("#answer-q2").input_value() == "Unacknowledged answer"
+                assert old.locator("#answer-q3").input_value() == "Unrelated pending answer"
+                saved = json.loads(path.read_text())
+                assert saved["active_trial"] == trial_id
+                assert saved["trials"][trial_id]["answers"] == {"q2": "Newer saved answer"}
+                old.screenshot(path=tmp_path / "stale-draft-conflict.png")
             browser.close()
     finally:
         httpd.shutdown()

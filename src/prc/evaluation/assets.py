@@ -51,6 +51,13 @@ async function api(path,body){const r=await fetch('/api/'+path,body===undefined?
 function error(e){el('error').textContent=e.message;el('error').hidden=false;}
 function emptyChanges(){return {answers:{},confidence:{},exposure_changes:{}};}
 function hasChanges(changes){return Object.values(changes).some(fields=>Object.keys(fields).length);}
+function draftPayload(reading,changes){
+    const base=emptyChanges();
+    for(const [group,fields] of Object.entries(changes)){
+        for(const field of Object.keys(fields))base[group][field]=reading.base[group][field]??null;
+    }
+    return {trial_id:reading.trialId,...changes,draft:{writer:reading.writer,base}};
+}
 function save(reading){
     reading.queue=reading.queue.then(async()=>{
         if(reading!==draft||!hasChanges(reading.changes))return;
@@ -58,7 +65,8 @@ function save(reading){
         reading.changes=emptyChanges();
         el('save').textContent='Saving…';
         try{
-            await api('answers',{trial_id:reading.trialId,...changes});
+            await api('answers',draftPayload(reading,changes));
+            for(const [group,fields] of Object.entries(changes))Object.assign(reading.base[group],fields);
             if(reading===draft&&!hasChanges(reading.changes)){
                 el('save').textContent='Saved';
                 el('error').hidden=true;
@@ -95,7 +103,7 @@ function showAnalysis(){el('grading').hidden=true;el('closed').hidden=true;el('a
 async function loadClosed(){if(loadingGrades)return;loadingGrades=true;try{grading=await api('grading');if(state.graded){report=await api('analysis');showAnalysis();}else buildGrading();}catch(e){grading=null;error(e);}finally{loadingGrades=false;}}
 function render(){const a=state.active;el('landing').hidden=!!a||!!preview||state.closed||!state.next;el('preview').hidden=!preview||!!a||state.closed;el('trial').hidden=!a;el('finished').hidden=!!a||!!state.next||state.closed;el('closed').hidden=!state.closed;
 if(state.closed){el('reading-notice').hidden=true;el('questions').replaceChildren();el('title').textContent='';el('aidlabel').textContent='';el('identity').textContent='';el('previewtitle').textContent='';el('github').removeAttribute('href');el('aidlink').removeAttribute('href');preview=null;if(report)showAnalysis();else if(!grading)loadClosed();}
-if(a){el('timer').textContent=Math.ceil(a.remaining_seconds/60)+' min remaining';if(current!==a.trial_id){current=a.trial_id;draft={trialId:current,changes:emptyChanges(),queue:Promise.resolve()};buildQuestions(a);el('title').textContent=a.snapshot_title;el('aidlabel').textContent=a.aid_kind==='prc'?'Assigned condition: GitHub + PRC':'Assigned condition: GitHub + Lens CI';el('github').href=a.github_url;el('aidlink').href=a.aid_url;el('aid').src=a.aid_url;el('otheraid').checked=a.cross_tool_exposure?.saw_other_aid??false;el('note').value=a.cross_tool_exposure?.note??'';el('save').textContent='Saved';}}else{current=null;draft=null;el('timer').textContent='';el('aid').removeAttribute('src');}}
+if(a){el('timer').textContent=Math.ceil(a.remaining_seconds/60)+' min remaining';if(current!==a.trial_id){current=a.trial_id;draft={trialId:current,writer:crypto.randomUUID(),base:{answers:a.answers,confidence:a.confidence,exposure_changes:{saw_other_aid:false,note:'',...a.cross_tool_exposure}},changes:emptyChanges(),queue:Promise.resolve()};buildQuestions(a);el('title').textContent=a.snapshot_title;el('aidlabel').textContent=a.aid_kind==='prc'?'Assigned condition: GitHub + PRC':'Assigned condition: GitHub + Lens CI';el('github').href=a.github_url;el('aidlink').href=a.aid_url;el('aid').src=a.aid_url;el('otheraid').checked=a.cross_tool_exposure?.saw_other_aid??false;el('note').value=a.cross_tool_exposure?.note??'';el('save').textContent='Saved';}}else{current=null;draft=null;el('timer').textContent='';el('aid').removeAttribute('src');}}
 async function refresh(){if(busy)return;try{const before=current;const next=await api('state');if(busy||before!==current)return;state=next;render();if(before&&!state.active&&!state.closed){el('error').textContent='The timed reading ended before it was submitted (time expired or it finished in another tab). Saved answers are kept. Prepare the next reading to continue.';el('error').hidden=false;}}catch(e){error(e);}}
 function recoveryNote(msg){if(msg.includes('already active'))return 'A reading is already in progress. It is shown below. Submit or abort it before starting another. ('+msg+')';if(msg.includes('study is closed'))return 'The study is closed. No more readings can start. ('+msg+')';if(msg.includes('no readings remain')||msg.includes('no pending trials'))return 'No readings remain. Close the study to continue to grading. ('+msg+')';return 'The readings moved on (another tab or a timeout). The current reading is shown. Prepare again when ready. ('+msg+')';}
 async function action(fn){if(busy)return;busy=true;el('error').hidden=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn();state=await api('state');render();}catch(e){const msg=e.message||'';if(msg.includes('familiar PR')){preview=null;try{state=await api('state');render();}catch(s){}el('error').textContent='This reading is recorded as unknown and stays out of scoring because the PR was already familiar or you had seen another explanation for it. Select Prepare next reading to continue with the next PR.';el('error').hidden=false;}else if(msg.includes('reading changed')||msg.includes('already active')||msg.includes('study is closed')||msg.includes('no readings remain')||msg.includes('no pending trials')){preview=null;try{state=await api('state');render();}catch(s){}el('error').textContent=recoveryNote(msg);el('error').hidden=false;}else{error(e);}}finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);}}
@@ -109,7 +117,7 @@ async function finish(kind){
         el('answers').inert=true;
         try{
             await reading.queue;
-            await api(kind,{trial_id:reading.trialId,...reading.changes});
+            await api(kind,draftPayload(reading,reading.changes));
             reading.changes=emptyChanges();
             el('save').textContent='Saved';
         }catch(e){
