@@ -11,6 +11,16 @@ changes and ask the reviewers to check the new head.
 - [ ] Reconcile reviewer findings in documentation, fixtures, and test coverage.
 - [ ] Run release verification, push the existing PR, and check the new reviews.
 
+## Follow-up on release and retry failures
+
+- [x] Run the release command with a cold online cache, a warm offline cache,
+  and a cold offline cache. Keep one behavior test for each mode.
+- [x] Separate direct child cleanup from ownership checks on an existing hub.
+  Reproduce startup and cleanup failures before testing the change in Chromium.
+- [x] Detect intervening writes even when a second tab restores the old value.
+  Reproduce the lost-response sequence in Chromium and check disjoint edits.
+- [ ] Run the release verifier and request independent review of the pushed SHA.
+
 # Pull request reconciliation, 2026-11-27
 
 ## Summary

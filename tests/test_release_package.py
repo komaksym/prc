@@ -11,8 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("offline", [False, True], ids=["online", "offline"])
-def test_failed_release_runs_keep_separate_evidence(tmp_path: Path, offline: bool) -> None:
+@pytest.mark.parametrize("mode", ["online-cold", "offline-warm", "offline-cold"])
+def test_release_cache_modes_and_failed_attempt_evidence(tmp_path: Path, mode: str) -> None:
     root = tmp_path / "project"
     (root / "scripts").mkdir(parents=True)
     script = root / "scripts/verify-release.sh"
@@ -32,23 +32,38 @@ def test_failed_release_runs_keep_separate_evidence(tmp_path: Path, offline: boo
     )
     commands = tmp_path / "bin"
     commands.mkdir()
+    cache = tmp_path / "uv-cache"
+    cache.mkdir()
+    if mode == "offline-warm":
+        (cache / "cached-package").touch()
     uv = commands / "uv"
     uv.write_text(
         "#!/bin/sh\n"
-        'if [ "$*" = "cache dir" ]; then dirname "$0"; exit 0; fi\n'
+        'if [ "$*" = "cache dir" ]; then echo "$UV_CACHE_DIR"; exit 0; fi\n'
+        'if [ "$1" != "sync" ]; then exit 18; fi\n'
+        'if [ -z "${UV_OFFLINE:-}" ]; then\n'
+        '  case " $* " in *" --offline "*) exit 19;; esac\n'
+        "fi\n"
         "sh -c 'echo \"stopped-before-sync uv=${UV_OFFLINE:-unset} "
         "HF=${HF_HUB_OFFLINE:-unset} Whisper=${PRC_WHISPER_OFFLINE:-unset}\" >&2'\n"
         "exit 17\n"
     )
     uv.chmod(0o755)
-    env = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}"}
+    env = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "UV_CACHE_DIR": str(cache)}
     env.pop("UV_OFFLINE", None)
     env.pop("HF_HUB_OFFLINE", None)
     env.pop("PRC_WHISPER_OFFLINE", None)
     proof = root / "artifacts/release/verify"
     command = ["bash", str(script)]
+    offline = mode.startswith("offline")
     if offline:
         command.append("--offline")
+    if mode == "offline-cold":
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        assert result.returncode == 2, result.stderr
+        assert "needs a warm uv cache" in result.stderr
+        assert not proof.exists()
+        return
     for _ in range(2):
         result = subprocess.run(command, env=env, capture_output=True, text=True)
         assert result.returncode == 17, result.stderr

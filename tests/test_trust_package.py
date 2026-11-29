@@ -96,34 +96,6 @@ def test_d14_codex_body_has_no_frontmatter() -> None:
         assert line.strip() != "---", "YAML frontmatter leaked into Codex section"
 
 
-def test_d16_verify_defaults_online_without_warm_cache() -> None:
-    script = (ROOT / "scripts/verify-release.sh").read_text()
-    assignments = [
-        line.strip() for line in script.splitlines() if line.strip().startswith("UV_OFFLINE=")
-    ]
-    assert assignments[0] == 'UV_OFFLINE=""', "verify-release.sh must default online"
-    bad = []
-    for ln in script.splitlines():
-        s = ln.strip()
-        if s.startswith("uv ") and "--offline" in s and "OFFLINE" not in s and "$" not in s:
-            bad.append(s)
-    assert not bad, "verify-release.sh requires a warm cache by default: " + str(bad)
-
-
-def test_d16_verify_offline_mode_has_real_cache_prerequisite() -> None:
-    script = (ROOT / "scripts/verify-release.sh").read_text()
-    guard = next(
-        (
-            line.strip()
-            for line in script.splitlines()
-            if line.strip().startswith('if [ -z "$cache_dir" ]')
-        ),
-        "",
-    )
-    assert '[ ! -d "$cache_dir" ]' in guard
-    assert '[ -z "$(ls -A "$cache_dir" 2>/dev/null)" ]' in guard
-
-
 def test_voice_model_url_is_separate_from_publishable_package_metadata() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())
     voice = config["project"]["optional-dependencies"]["voice"]

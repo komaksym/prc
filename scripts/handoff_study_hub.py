@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -26,6 +28,7 @@ import os
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -48,6 +51,20 @@ class ProcessIdentityTimeout(Exception):
     pass
 
 
+class ProcessIdentityUnavailable(Exception):
+    pass
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def _die(message: str, code: int = 1) -> None:
     print(f"handoff_study_hub: {message}", file=sys.stderr, flush=True)
     raise SystemExit(code)
@@ -66,6 +83,51 @@ def _pick_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _kernel_identity(pid: int) -> str | None:
+    """Identify a live detached session leader independently of its displayed argv."""
+    if pid <= 1:
+        return None
+    try:
+        if sys.platform == "darwin":
+            # proc_bsdinfo in <sys/proc_info.h>; pbi_status is SZOMB (5) for zombies.
+            layout = struct.Struct("=4xI92xI16xQQ")
+            buf = ctypes.create_string_buffer(layout.size)
+            proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidinfo
+            proc_pidinfo.argtypes = [
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint64,
+                ctypes.c_void_p,
+                ctypes.c_int,
+            ]
+            size = proc_pidinfo(pid, 3, 0, buf, len(buf))  # PROC_PIDTBSDINFO
+            # libproc can exclude an exited child before its parent reaps it.
+            if size == 0 and ctypes.get_errno() == errno.ESRCH:
+                return None
+            if size != layout.size:
+                raise ProcessIdentityUnavailable(f"cannot read kernel identity for pid {pid}")
+            status, group, seconds, microseconds = layout.unpack(buf)
+            if status == 5 or group != pid or os.getsid(pid) != pid:
+                return None
+            return f"darwin:{seconds}:{microseconds}"
+        if sys.platform == "linux":
+            # /proc/<pid>/stat fields 3 onwards. comm can contain spaces and ')'.
+            fields = Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+            if fields[0] in {"Z", "X", "x"} or int(fields[3]) != pid:
+                return None
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            return f"linux:{boot}:{int(fields[19])}"
+    except ProcessLookupError:
+        return None
+    except FileNotFoundError as err:
+        if sys.platform == "linux" and err.filename == f"/proc/{pid}/stat" and not _pid_exists(pid):
+            return None
+        raise ProcessIdentityUnavailable(f"cannot read kernel identity for pid {pid}") from err
+    except (OSError, ValueError, IndexError) as err:
+        raise ProcessIdentityUnavailable(f"cannot read kernel identity for pid {pid}") from err
+    raise ProcessIdentityUnavailable(f"kernel identity is unsupported on {sys.platform}")
+
+
 def _process_start(pid: int, command: list[str]) -> str | None:
     if pid <= 1:
         return None
@@ -79,9 +141,15 @@ def _process_start(pid: int, command: list[str]) -> str | None:
         )
     except subprocess.TimeoutExpired as err:
         raise ProcessIdentityTimeout from err
+    except OSError as err:
+        raise ProcessIdentityUnavailable(f"cannot query legacy command for pid {pid}") from err
     fields = result.stdout.strip().split(maxsplit=6)
-    if result.returncode or len(fields) != 7 or fields[0].startswith("Z"):
+    if fields and fields[0].startswith("Z"):
         return None
+    if result.returncode or len(fields) != 7 or fields[6].startswith(("(", "[")):
+        if not _pid_exists(pid):
+            return None
+        raise ProcessIdentityUnavailable(f"cannot read legacy command for live pid {pid}")
     args = " " + " ".join(command[1:])
     if not fields[6].endswith(args):
         return None
@@ -96,19 +164,6 @@ def _process_start(pid: int, command: list[str]) -> str | None:
         except OSError:
             return None
     return " ".join(fields[1:6])
-
-
-def _wait_for_process_start(proc: subprocess.Popen[bytes], command: list[str]) -> str | None:
-    deadline = time.monotonic() + 2.0
-    while proc.poll() is None and time.monotonic() < deadline:
-        try:
-            started = _process_start(proc.pid, command)
-        except ProcessIdentityTimeout:
-            continue
-        if started is not None:
-            return started
-        time.sleep(0.05)
-    return None
 
 
 def _recorded_process_start(data: dict[str, Any]) -> str | None:
@@ -128,15 +183,31 @@ def _recorded_process_start(data: dict[str, Any]) -> str | None:
 
 
 def _matches_process(data: dict[str, Any]) -> bool:
+    if "identity" in data:
+        pid, identity = data.get("pid"), data["identity"]
+        port, study = data.get("port"), data.get("study")
+        return (
+            type(pid) is int
+            and type(port) is int
+            and 0 < port <= 65535
+            and isinstance(study, str)
+            and isinstance(identity, str)
+            and _kernel_identity(pid) == identity
+        )
     started = data.get("started")
     return isinstance(started, str) and _recorded_process_start(data) == started
 
 
 def _discard_unverified_pidfile(pidfile: Path, data: dict[str, Any]) -> None:
-    if "started" not in data and _recorded_process_start(data) is not None:
-        _die(
-            f"legacy pidfile {pidfile} lacks a start time; stop its hub from the original supervisor"
-        )
+    if "identity" not in data and "started" not in data:
+        pid = data.get("pid")
+        pid_only = "study" not in data or "port" not in data
+        if _recorded_process_start(data) is not None or (
+            pid_only and type(pid) is int and pid > 1 and _pid_exists(pid)
+        ):
+            _die(
+                f"legacy pidfile {pidfile} lacks an identity; stop its hub from the original supervisor"
+            )
     pidfile.unlink(missing_ok=True)
 
 
@@ -180,7 +251,7 @@ def _write_pidfile(path: Path, payload: dict[str, Any]) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def _reap_unregistered_child(proc: subprocess.Popen[bytes]) -> None:
+def _reap_child(proc: subprocess.Popen[bytes]) -> None:
     # This Popen owns the child directly. No pidfile is needed to signal it.
     proc.terminate()
     try:
@@ -300,6 +371,8 @@ def main() -> int:
         except ProcessIdentityTimeout:
             # A failed identity probe gives no evidence that the hub exited.
             _refuse(f"ps timed out while checking {pidfile}; retry the command")
+        except ProcessIdentityUnavailable as err:
+            _refuse(f"{err} while checking {pidfile}; retry the command")
 
 
 def _handoff(args: argparse.Namespace, pidfile: Path, record_dir: Path) -> int:
@@ -388,10 +461,12 @@ def _handoff(args: argparse.Namespace, pidfile: Path, record_dir: Path) -> int:
                 env=env,
             )
         pid = int(proc.pid)
-        registered = False
+        registered = ready = False
         try:
-            started = _wait_for_process_start(proc, cmd)
-            if started is None:
+            # Popen launched the exact command in its own session. Poll again after
+            # sampling to ensure this is still our child before recording identity.
+            identity = _kernel_identity(pid)
+            if identity is None or proc.poll() is not None:
                 _refuse(f"cannot record supervised hub identity for pid {pid}")
             _write_pidfile(
                 pidfile,
@@ -401,24 +476,24 @@ def _handoff(args: argparse.Namespace, pidfile: Path, record_dir: Path) -> int:
                     "url": url,
                     "study": str(study),
                     "log": str(log_path),
-                    "executable": sys.executable,
-                    "started": started,
+                    "identity": identity,
                 },
             )
             registered = True
+            print(
+                f"started supervised hub pid {pid} at {url} (log {log_path})",
+                file=sys.stderr,
+                flush=True,
+            )
+            ready = _wait_for_url(url, timeout=float(args.timeout)) and proc.poll() is None
         except OSError as err:
-            _refuse(f"cannot register supervised hub pid {pid} at {pidfile}: {err}")
+            _refuse(f"cannot supervise hub pid {pid} at {pidfile}: {err}")
         finally:
-            if not registered:
-                _reap_unregistered_child(proc)
-        print(
-            f"started supervised hub pid {pid} at {url} (log {log_path})",
-            file=sys.stderr,
-            flush=True,
-        )
-        if not _wait_for_url(url, timeout=float(args.timeout)):
-            _stop_pidfile(pidfile, quiet=True)
-            proc.wait(timeout=5)
+            if not ready:
+                _reap_child(proc)
+                if registered:
+                    pidfile.unlink(missing_ok=True)
+        if not ready:
             tail = ""
             with contextlib.suppress(OSError):
                 tail = log_path.read_bytes()[-2000:].decode(errors="replace")

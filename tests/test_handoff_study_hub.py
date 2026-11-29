@@ -89,7 +89,10 @@ def test_failed_pidfile_registration_leaves_no_hub(
 
 
 @pytest.mark.parametrize("operation", ["start", "stop"])
-def test_ps_timeout_preserves_live_pidfile(tmp_path: Path, operation: str) -> None:
+@pytest.mark.parametrize("failure", ["timeout", "hidden"])
+def test_unverifiable_legacy_pidfile_is_preserved(
+    tmp_path: Path, operation: str, failure: str
+) -> None:
     from paired_builder import build_manifest
     from prc.evaluation import kit
 
@@ -108,25 +111,27 @@ def test_ps_timeout_preserves_live_pidfile(tmp_path: Path, operation: str) -> No
         str(tmp_path),
     ]
     shim = tmp_path / "ps"
-    shim.write_text("#!/bin/sh\nexec /bin/sleep 5\n")
+    output = (
+        "exec /bin/sleep 5"
+        if failure == "timeout"
+        else "printf 'S Sat Nov 28 20:30:00 2026 (python3.12)\\n'"
+    )
+    shim.write_text(f"#!/bin/sh\n{output}\n")
     shim.chmod(0o755)
     hub_command = [sys.executable, "-m", "prc.cli", "eval-session", str(study), "--port", str(port)]
     with subprocess.Popen(hub_command, stdout=subprocess.DEVNULL) as hub:
         try:
-            started = handoff["_wait_for_process_start"](hub, hub_command)
-            assert started
             original = json.dumps(
                 dict(
                     pid=hub.pid,
                     port=port,
                     study=str(study),
                     executable=sys.executable,
-                    started=started,
+                    started="Sat Nov 28 20:30:00 2026",
                 )
             )
             pidfile.write_text(original)
             args = [*command, "--stop"] if operation == "stop" else [*command, "--port", str(port)]
-            assert handoff["_wait_for_url"](f"http://127.0.0.1:{port}", 5)
             result = subprocess.run(
                 args,
                 env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
@@ -138,9 +143,6 @@ def test_ps_timeout_preserves_live_pidfile(tmp_path: Path, operation: str) -> No
             assert hub.poll() is None
             assert result.returncode != 0 and not result.stdout
             assert "retry" in result.stderr
-            subprocess.run([*command, "--stop"], check=True, capture_output=True, timeout=10)
-            assert hub.wait(timeout=5) == -15
-            assert not pidfile.exists()
         finally:
             if hub.poll() is None:
                 hub.terminate()
@@ -165,6 +167,8 @@ def fail_readiness(*args, **kwargs):
     deadline = time.monotonic() + 10
     while not Path(release).exists() and time.monotonic() < deadline:
         time.sleep(0.01)
+    main.__globals__["_process_start"] = lambda *_: None
+    main.__globals__["_kernel_identity"] = lambda *_: None
     return False
 main.__globals__["_wait_for_url"] = fail_readiness
 raise SystemExit(main())
@@ -237,24 +241,10 @@ def test_process_start_checks_ps_identity(
     assert handoff["_process_start"](42, command) == (started if mismatch is None else None)
 
 
-def test_spawn_identity_retries_unavailable_ps(monkeypatch: pytest.MonkeyPatch) -> None:
-    handoff = runpy.run_path(str(SCRIPT))
-    wait_for_identity = handoff["_wait_for_process_start"]
-    command = [sys.executable, "-c", "import time; time.sleep(30)"]
-    started = "Sat Nov 28 20:30:00 2026"
-    with subprocess.Popen(command) as child:
-        try:
-            attempts = iter([None, started])
-            monkeypatch.setitem(
-                wait_for_identity.__globals__, "_process_start", lambda *_: next(attempts)
-            )
-            assert wait_for_identity(child, command) == started
-        finally:
-            child.terminate()
-
-
 @pytest.mark.parametrize("expired", [False, True], ids=["unchanged", "deadline"])
-def test_handoff_detects_deadline_mutation(tmp_path: Path, expired: bool) -> None:
+def test_handoff_detects_deadline_mutation(
+    tmp_path: Path, expired: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from paired_builder import build_manifest
     from prc.evaluation import kit, session
 
@@ -269,6 +259,10 @@ def test_handoff_detects_deadline_mutation(tmp_path: Path, expired: bool) -> Non
         state["trials"][trial_id].update(state="active", started_at=started)
         state_path.write_text(json.dumps(state))
     before = state_path.read_bytes()
+    shim = tmp_path / "ps"
+    shim.write_text("#!/bin/sh\nprintf 'S Sat Nov 28 20:30:00 2026 (python3.12)\\n'\n")
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
 
     command = [
         sys.executable,
@@ -281,7 +275,9 @@ def test_handoff_detects_deadline_mutation(tmp_path: Path, expired: bool) -> Non
     ]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=60)
-        (record_path,) = tmp_path.glob("handoff-*.json")
+        records = list(tmp_path.glob("handoff-*.json"))
+        assert len(records) == 1, result.stderr
+        (record_path,) = records
         record = json.loads(record_path.read_text())
         assert record["checks"]["preview_appears"]["pass"], record
         assert record["checks"]["screenshot_saved"]["pass"], record
@@ -297,20 +293,31 @@ def test_handoff_detects_deadline_mutation(tmp_path: Path, expired: bool) -> Non
             assert result.stdout.strip() == record["url"]
             assert state_path.read_bytes() == before
             assert record["checks"]["read_only"]["pass"]
+            reused = subprocess.run(command, capture_output=True, text=True, timeout=60)
+            assert reused.returncode == 0, reused.stderr
+            assert reused.stdout.strip() == record["url"]
+            assert f"reusing supervised hub pid {record['pid']}" in reused.stderr
     finally:
         subprocess.run([*command, "--stop"], check=True, capture_output=True, timeout=10)
 
 
-def test_stop_ignores_unrelated_process(tmp_path: Path) -> None:
+@pytest.mark.parametrize("record", ["unversioned", "kernel", "pid-only"])
+def test_stop_ignores_unrelated_process(tmp_path: Path, record: str) -> None:
     pidfile = tmp_path / "hub.pid"
-    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as child:
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True
+    ) as child:
         try:
+            stale = {"identity": "stale"} if record == "kernel" else {}
             pidfile.write_text(
-                json.dumps(
+                str(child.pid)
+                if record == "pid-only"
+                else json.dumps(
                     {
                         "pid": child.pid,
                         "study": str(tmp_path),
                         "port": 9234,
+                        **stale,
                     }
                 )
             )
@@ -328,16 +335,21 @@ def test_stop_ignores_unrelated_process(tmp_path: Path) -> None:
                 capture_output=True,
                 text=True,
             )
-            assert result.returncode == 0, result.stderr
             assert child.poll() is None
-            assert not pidfile.exists()
+            if record == "pid-only":
+                assert result.returncode == 1 and not result.stdout
+                assert pidfile.read_text() == str(child.pid)
+            else:
+                assert result.returncode == 0, result.stderr
+                assert not pidfile.exists()
         finally:
             if child.poll() is None:
                 child.terminate()
 
 
+@pytest.mark.parametrize("record", ["kernel", "legacy"])
 def test_restart_stops_unresponsive_owned_hub_before_replacement(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: str
 ) -> None:
     from paired_builder import build_manifest
     from prc.evaluation import kit
@@ -349,17 +361,27 @@ def test_restart_stops_unresponsive_owned_hub_before_replacement(
     kit.prepare_study(build_manifest(tmp_path / "fixture", pairs=2).manifest, study)
     port = handoff["_pick_free_port"]()
     command = [sys.executable, "-m", "prc.cli", "eval-session", str(study), "--port", str(port)]
-    with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.DEVNULL) as child:
+    with subprocess.Popen(
+        command, cwd=ROOT, stdout=subprocess.DEVNULL, start_new_session=True
+    ) as child:
         try:
-            started = handoff["_wait_for_process_start"](child, command)
-            assert started
-            legacy = {"pid": child.pid, "port": port, "study": str(study)}
-            pidfile.write_text(json.dumps(legacy))
-            with pytest.raises(SystemExit):
-                handoff["_stop_pidfile"](pidfile)
-            assert child.poll() is None
-            assert pidfile.exists()
-            pidfile.write_text(json.dumps(dict(legacy, executable=sys.executable, started=started)))
+            stored = dict(pid=child.pid, port=port, study=str(study))
+            if record == "legacy":
+                started = "Sat Nov 28 20:30:00 2026"
+                stored.update(executable=sys.executable, started=started)
+
+                def ps(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                    assert args[:4] == ["ps", "-ww", "-p", str(child.pid)]
+                    if child.poll() is not None:
+                        return subprocess.CompletedProcess(args, 1, "")
+                    return subprocess.CompletedProcess(args, 0, f"S {started} {' '.join(command)}")
+
+                monkeypatch.setattr(subprocess, "run", ps)
+            else:
+                identity = handoff["_kernel_identity"](child.pid)
+                assert identity
+                stored["identity"] = identity
+            pidfile.write_text(json.dumps(stored))
             monkeypatch.setitem(main.__globals__, "_wait_for_url", lambda *_a, **_kw: False)
 
             def replacement_port() -> None:

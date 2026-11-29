@@ -110,6 +110,7 @@ class StudySession:
         if _now() - float(started) >= DEADLINE_SECONDS:
             trial["state"] = "timed_out"
             trial.pop("draft_writers", None)
+            trial.pop("draft_fields", None)
             trial["ended_at"] = float(started) + DEADLINE_SECONDS
             self.state["active_trial"] = None
             self.persist()
@@ -168,6 +169,10 @@ class StudySession:
             "answers": trial["answers"],
             "confidence": trial["confidence"],
             "cross_tool_exposure": trial.get("cross_exposure_draft"),
+            "draft_versions": {
+                group: {field: record["version"] for field, record in fields.items()}
+                for group, fields in trial.get("draft_fields", {}).items()
+            },
             "github_url": "https://github.com/"
             + study["snapshots"][trial["snapshot_id"]]["pr_identity"].replace("#", "/pull/")
             + "/files",
@@ -279,20 +284,18 @@ class StudySession:
             or not isinstance(exposure.get("note", ""), str)
         ):
             raise SessionError("exposure draft requires a checkbox value and an optional text note")
-        if draft is not None:
-            self._check_draft(trial, draft, answers, confidence, changes)
-        else:
-            writers = trial.get("draft_writers", {})
-            exposure_fields = tuple(changes)
-            if exposure is not None and not changes:
-                exposure_fields = ("saw_other_aid", "note")
-            for group, fields in (
-                ("answers", answers),
-                ("confidence", confidence),
-                ("exposure_changes", exposure_fields),
-            ):
-                for field in fields:
-                    writers.get(group, {}).pop(field, None)
+        exposure_fields = changes
+        if exposure is not None and not changes:
+            exposure_fields = {
+                "saw_other_aid": exposure["saw_other_aid"],
+                "note": exposure.get("note", ""),
+            }
+        groups = (
+            ("answers", answers, trial["answers"]),
+            ("confidence", confidence, trial["confidence"]),
+            ("exposure_changes", exposure_fields, self._merge_exposure(trial, {})),
+        )
+        self._record_draft_fields(trial, draft, groups)
         if exposure is not None:
             trial["cross_exposure_draft"] = {
                 "saw_other_aid": exposure["saw_other_aid"],
@@ -305,44 +308,54 @@ class StudySession:
             else:
                 trial["confidence"][qid] = value
 
-    def _check_draft(
-        self,
+    @staticmethod
+    def _record_draft_fields(
         trial: dict[str, Any],
         draft: object,
-        answers: dict[str, Any],
-        confidence: dict[str, Any],
-        exposure_changes: dict[str, Any],
+        groups: tuple[tuple[str, dict[str, Any], dict[str, Any]], ...],
     ) -> None:
-        if (
-            not isinstance(draft, dict)
-            or not isinstance(draft.get("writer"), str)
-            or not draft["writer"]
-            or not isinstance(draft.get("base"), dict)
-        ):
-            raise SessionError("invalid browser draft")
-        writer = draft["writer"]
-        writers = trial.get("draft_writers", {})
-        groups = (
-            ("answers", answers, trial["answers"]),
-            ("confidence", confidence, trial["confidence"]),
-            ("exposure_changes", exposure_changes, self._merge_exposure(trial, {})),
-        )
+        operation = None
+        if draft is not None:
+            if (
+                not isinstance(draft, dict)
+                or not isinstance(draft.get("operation"), str)
+                or not draft["operation"]
+                or not isinstance(draft.get("base"), dict)
+            ):
+                raise SessionError("invalid browser draft")
+            operation = draft["operation"]
+        records = trial.get("draft_fields", {})
+        updates: dict[str, dict[str, Any]] = {}
         for group, changes, saved in groups:
-            base = draft["base"].get(group)
-            if not isinstance(base, dict) or base.keys() != changes.keys():
+            base = draft["base"].get(group) if isinstance(draft, dict) else None
+            if operation is not None and (
+                not isinstance(base, dict) or base.keys() != changes.keys()
+            ):
                 raise SessionError("invalid browser draft fields")
-            for field in changes:
-                if saved.get(field) != base[field] and writers.get(group, {}).get(field) != writer:
-                    raise SessionError(
-                        "A field you edited changed in another tab. Copy your pending edits, "
-                        "then reload and compare them with the saved values before submitting."
-                    )
-        # A retry may have lost its response after the write committed.
-        for group, changes, _ in groups:
-            if changes:
-                trial.setdefault("draft_writers", {}).setdefault(group, {}).update(
-                    dict.fromkeys(changes, writer)
-                )
+            for field, value in changes.items():
+                record = records.get(group, {}).get(field, {})
+                version = record.get("version", 0)
+                if isinstance(base, dict):
+                    observed = base[field]
+                    if type(observed) is not int or observed < 0:
+                        raise SessionError("invalid browser draft version")
+                    if (
+                        observed + 1 == version
+                        and record.get("operation") == operation
+                        and saved.get(field) == value
+                    ):
+                        continue
+                    if observed != version or record.get("operation") == operation:
+                        raise SessionError(
+                            "A field you edited changed in another tab. Copy your pending edits, "
+                            "then reload and compare them with the saved values before submitting."
+                        )
+                updates.setdefault(group, {})[field] = {
+                    "version": version + 1,
+                    "operation": operation,
+                }
+        for group, fields in updates.items():
+            trial.setdefault("draft_fields", {}).setdefault(group, {}).update(fields)
 
     @staticmethod
     def _merge_exposure(trial: dict[str, Any], changes: object) -> dict[str, Any]:
@@ -398,6 +411,7 @@ class StudySession:
         trial["cross_exposure_submit"] = exposure
         trial.pop("cross_exposure_draft", None)
         trial.pop("draft_writers", None)
+        trial.pop("draft_fields", None)
         trial["state"] = outcome
         trial["ended_at"] = _now()
         self.state["started_at"] = None

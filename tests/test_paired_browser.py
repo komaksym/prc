@@ -73,7 +73,9 @@ def test_stale_tab_saves_and_submits_only_its_edits(make_paired: Any, tmp_path: 
         httpd.server_close()
 
 
-@pytest.mark.parametrize("failure", ["rejected", "response_lost", "superseded_after_loss"])
+@pytest.mark.parametrize(
+    "failure", ["rejected", "response_lost", "superseded_after_loss", "restored_after_loss"]
+)
 def test_failed_draft_retry_respects_newer_answers(
     make_paired: Any, tmp_path: Path, failure: str
 ) -> None:
@@ -89,11 +91,21 @@ def test_failed_draft_retry_respects_newer_answers(
             old.goto(url)
             old.locator("#prepare").click()
             old.locator("#start").click()
+            restored = failure == "restored_after_loss"
+            original = "Original answer" if restored else ""
+            if restored:
+                old.locator("#answer-q2").fill(original)
+                old.get_by_text("Saved", exact=True).wait_for()
             newer = browser.new_page()
             newer.goto(url)
-            assert newer.locator("#answer-q2").input_value() == ""
+            assert newer.locator("#answer-q2").input_value() == original
+
+            attempted: dict[str, Any] = {}
 
             def fail_once(route: Route) -> None:
+                payload = route.request.post_data_json
+                assert isinstance(payload, dict)
+                attempted.update(payload)
                 if failure != "rejected":
                     assert route.fetch().ok
                     route.abort()
@@ -109,28 +121,42 @@ def test_failed_draft_retry_respects_newer_answers(
             if failure == "response_lost":
                 old.locator("#answer-q2").fill("Edited after response loss")
                 old.get_by_text("Saved", exact=True).wait_for()
-                assert json.loads(path.read_text())["trials"][trial_id]["answers"] == {
-                    "q2": "Edited after response loss"
-                }
+                replay = old.request.post(
+                    url + "/api/answers", data=attempted, headers={"Origin": url}
+                )
+                assert replay.status == 409
+                trial = json.loads(path.read_text())["trials"][trial_id]
+                assert trial["answers"] == {"q2": "Edited after response loss"}
+                assert trial["draft_fields"]["answers"]["q2"]["version"] == 2
+                old.screenshot(path=tmp_path / "lost-response-converged.png")
             else:
-                if failure == "superseded_after_loss":
+                if failure in {"superseded_after_loss", "restored_after_loss"}:
                     newer.reload()
                     assert newer.locator("#answer-q2").input_value() == "Unacknowledged answer"
-                newer.locator("#answer-q2").fill("Newer saved answer")
+                newest = original if restored else "Newer saved answer"
+                newer.locator("#answer-q2").fill(newest)
                 newer.get_by_text("Saved", exact=True).wait_for()
                 with old.expect_response("**/api/answers") as autosave:
                     old.locator("#answer-q3").fill("Unrelated pending answer")
                 assert autosave.value.status == 409
-                with old.expect_response("**/api/submit") as submit:
+                with old.expect_response("**/api/answers") as submit_retry:
                     old.locator("#submit").click()
-                assert submit.value.status == 409
+                assert submit_retry.value.status == 409
+                stale_payload = autosave.value.request.post_data_json
+                assert stale_payload == attempted
+                stale_payload["answers"]["q3"] = "Unrelated pending answer"
+                stale_payload["draft"]["base"]["answers"]["q3"] = 0
+                rejected = old.request.post(
+                    url + "/api/submit", data=stale_payload, headers={"Origin": url}
+                )
+                assert rejected.status == 409
                 old.get_by_text("Copy your pending edits", exact=False).wait_for()
                 assert old.locator("#answer-q2").input_value() == "Unacknowledged answer"
                 assert old.locator("#answer-q3").input_value() == "Unrelated pending answer"
                 saved = json.loads(path.read_text())
                 assert saved["active_trial"] == trial_id
-                assert saved["trials"][trial_id]["answers"] == {"q2": "Newer saved answer"}
-                old.screenshot(path=tmp_path / "stale-draft-conflict.png")
+                assert saved["trials"][trial_id]["answers"] == {"q2": newest}
+                old.screenshot(path=tmp_path / f"{failure}-conflict.png")
             browser.close()
     finally:
         httpd.shutdown()
