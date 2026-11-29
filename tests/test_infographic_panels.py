@@ -163,6 +163,33 @@ def test_gate_stable_lone_digit_is_invented() -> None:
     assert "4" in dict(decision.invented)
 
 
+@pytest.mark.parametrize("extra_in", [1, 2])
+def test_gate_unstable_inline_digit_is_invented(extra_in: int) -> None:
+    plain = "Cart totals Infographic drawn by AI Words from PRC"
+    reads = tuple(
+        line_read(f"{plain} 4" if mode < extra_in else plain, str(mode)) for mode in range(4)
+    )
+    decision = gate.score_ocr(reads, disclosure_brief())
+    assert decision.verdict == "invented"
+    assert "4" in dict(decision.invented)
+
+
+@pytest.mark.parametrize("tone", [[], ["before"], {}, {"name": "before"}])
+def test_panel_tone_must_be_text(tone: object) -> None:
+    board = {
+        "infographic": {
+            "mode": "panels",
+            "headline": "Cart totals",
+            "panels": [
+                {"title": "Before", "lines": ["Old total"], "tone": tone},
+                {"title": "After", "lines": ["New total"]},
+            ],
+        }
+    }
+    with pytest.raises(ValueError, match="panel 1: tone"):
+        gate.infobrief({}, None, board)
+
+
 def item_reads(lead: tuple[str, gate.Box]) -> tuple[gate.OcrRead, ...]:
     """A list item "Rows fetched" drawn 30 px tall, led by one extra reading."""
     words = (

@@ -600,6 +600,25 @@ def run_explain(
                 "changed": facts["changed"],
                 "tests_added": facts["tests_added"],
             }
+        sources: dict[str, str] = {}
+        directory = Path(git_dir) if git_dir is not None else repo
+        for file in rebuilt.get("files", []):
+            if file["path"].endswith((".go", ".py")) and file["status"] != "deleted":
+                try:
+                    sources[file["path"]] = read_blob(
+                        directory, f"{stored_head}:{file['path']}"
+                    ).decode("utf-8")
+                    if file["path"].endswith(".py") and file["status"] != "added":
+                        sources["base:" + file["path"]] = read_blob(
+                            directory, f"{rebuilt['base_sha']}:{file['path']}"
+                        ).decode("utf-8")
+                except (GitError, OSError, UnicodeDecodeError):
+                    continue
+        try:
+            info_brief = infographic.infobrief(rebuilt, rebuilt.get("brief"), board, sources)
+        except ValueError as error:
+            raise ExplainCheckError(f"infographic: {error}") from error
+        if board is not None:
             estimate = estimate_seconds(board)
             rendered = explain_render.render(
                 board,
@@ -617,21 +636,6 @@ def run_explain(
             duration, warnings = rendered.duration, rendered.layout_warnings
             video = out_dir / "video.mp4"
             predicted = predict_seconds(board, backend)
-        sources: dict[str, str] = {}
-        directory = Path(git_dir) if git_dir is not None else repo
-        for file in rebuilt.get("files", []):
-            if file["path"].endswith((".go", ".py")) and file["status"] != "deleted":
-                try:
-                    sources[file["path"]] = read_blob(
-                        directory, f"{stored_head}:{file['path']}"
-                    ).decode("utf-8")
-                    if file["path"].endswith(".py") and file["status"] != "added":
-                        sources["base:" + file["path"]] = read_blob(
-                            directory, f"{rebuilt['base_sha']}:{file['path']}"
-                        ).decode("utf-8")
-                except (GitError, OSError, UnicodeDecodeError):
-                    continue
-        info_brief = infographic.infobrief(rebuilt, rebuilt.get("brief"), board, sources)
         info_dir = work / "infographic"
         info_dir.mkdir(parents=True, exist_ok=True)
         infographic.write_brief_json(info_brief, info_dir / "brief.json")

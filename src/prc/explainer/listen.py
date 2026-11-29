@@ -78,17 +78,17 @@ def check_identifier_gaps(
     board holds narration text; words is a list of {word, start, end} in
     seconds in transcript order. Every code token is heard as several words
     (heard_as); the gap between two words of one token must stay at or
-    below IDENT_GAP_MAX. Returns one entry per token whose internal gap is
+    below IDENT_GAP_MAX. Returns one entry per occurrence whose internal gap is
     too wide: {token, gap, at}. An empty list passes.
     """
-    seq = [
-        (str(w.get("word", "")).lower(), float(w.get("start", 0.0)), float(w.get("end", 0.0)))
-        for w in words
-    ]
+    seq = []
+    for w in words:
+        word = str(w.get("word", "")).lower()
+        seq.append((NUMBERS.get(word, word), float(w.get("start", 0.0)), float(w.get("end", 0.0))))
     said = [t for sc in board.get("scenes", []) for line in scripted(sc) for t in code_tokens(line)]
     bad: list[dict[str, Any]] = []
     for token in dict.fromkeys(said):
-        expect = heard_as(token).lower().split()
+        expect = [NUMBERS.get(word, word) for word in heard_as(token).lower().split()]
         if len(expect) < 2:
             continue
         for k in range(len(seq) - len(expect) + 1):
@@ -97,7 +97,6 @@ def check_identifier_gaps(
             gap = max(seq[k + j + 1][1] - seq[k + j][2] for j in range(len(expect) - 1))
             if gap > IDENT_GAP_MAX:
                 bad.append({"token": token, "gap": round(gap, 3), "at": k})
-            break
     return bad
 
 

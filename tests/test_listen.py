@@ -14,9 +14,33 @@ import pytest
 
 from prc.explainer import listen
 from prc.explainer.listen import ListenError, check_tokens, find_engine
+from prc.explainer.speech import code_tokens
 from prc.explainer.voice import Backend, VoiceError, available
 
 SHOP_BOARD = Path(__file__).resolve().parent / "data" / "boards" / "shop.json"
+
+
+@pytest.mark.parametrize(
+    ("narration", "spoken", "paused_index", "at"),
+    [
+        ("Use ErrNotExist twice: ErrNotExist.", "error not exist error not exist", 4, 3),
+        ("Use WELCOME10.", "welcome ten", 1, 0),
+        ("Use next_episode.py.", "next episode dot p y", 3, 0),
+    ],
+)
+def test_identifier_gaps_check_spoken_occurrences(
+    narration: str, spoken: str, paused_index: int, at: int
+) -> None:
+    board = {"scenes": [{"say": [narration]}]}
+    words = []
+    for i, word in enumerate(spoken.split()):
+        start = i * 0.1 + (0.3 if i >= paused_index else 0.0)
+        words.append({"word": word, "start": start, "end": start + 0.08})
+    assert all(check.ok for check in check_tokens(board, spoken))
+    expected = code_tokens(narration)[-1]
+    assert listen.check_identifier_gaps(board, words) == [
+        {"token": expected, "gap": 0.32, "at": at}
+    ]
 
 
 def test_offline_whisper_needs_a_local_checkpoint(

@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from prc import pipeline
+from prc import cli, pipeline
+from prc.explainer import render as explain_render
 from prc.fixture_source import FixtureSource
 from prc.identity import sha256_hex
 from prc.model import PrRef
@@ -14,6 +15,40 @@ from prc.verification import EligibilityPolicy
 from test_infographic import blank_png
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_explain_cli_reports_invalid_panels_before_rendering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    board_path = tmp_path / "board.json"
+    board = json.loads((ROOT / "tests/data/boards/shop.json").read_text())
+    board["infographic"] = {"mode": "panels", "headline": "Cart totals", "panels": []}
+    board_path.write_text(json.dumps(board))
+    renders: list[bool] = []
+
+    def render(*args: object, **kwargs: object) -> explain_render.Rendered:
+        renders.append(True)
+        return explain_render.Rendered(1.0, 1, [], [])
+
+    monkeypatch.setattr(explain_render, "render", render)
+    assert (
+        cli.main(
+            [
+                "explain",
+                "--source",
+                "fixture:shop",
+                "--board",
+                str(board_path),
+                "--voice",
+                "none",
+                "--out",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 2
+    )
+    assert "infographic: panels infographic needs 2 to" in capsys.readouterr().err
+    assert not renders
 
 
 def test_explain_gates_an_immutable_snapshot_and_records_readings(

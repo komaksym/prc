@@ -720,8 +720,10 @@ def _panels(
         items = panel.get("lines") if isinstance(panel, dict) else None
         if not _short(title):
             raise ValueError(f"panel {n} needs a title")
-        tone = panel.get("tone") or guess_tone(title)
-        if tone not in TONES:
+        tone = panel.get("tone")
+        if tone is None or tone == "":
+            tone = guess_tone(title)
+        if not isinstance(tone, str) or tone not in TONES:
             raise ValueError(f"panel {n}: tone {tone!r} is not one of {', '.join(TONES)}")
         tones.append(tone)
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_PANEL_LINES:
@@ -1242,10 +1244,8 @@ def _misread(
         whole = (t for r in others for t in at_place(r, CONF_FLOOR))
         if any(t != token and t.startswith(token) and known(t) for t in whole):
             return True
-    if digit and (len(token) > 1 or icon == "tall"):
-        # Longer codes stay exact, and a tall digit-like icon stroke beside text
-        # (the "9" in the square-glyph tests) stays invented: only a lone single
-        # digit can be an icon-region reading.
+    if digit and (len(token) > 1 or icon != "lone"):
+        # Only a lone single digit can be an icon-region reading.
         return False
     seen = 1 + sum(1 for r in others if token in at_place(r, CONF_FLOOR))
     if seen == len(reads):
