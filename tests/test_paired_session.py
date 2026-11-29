@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -83,6 +85,27 @@ def server(prepared: Path) -> Any:
 @pytest.fixture
 def study_dir(prepared: Path) -> Path:
     return Path(prepared)
+
+
+def test_hub_binds_without_resolving_its_loopback_name(
+    prepared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(name: str) -> str:
+        pytest.fail(f"loopback bind called getfqdn({name!r})")
+
+    monkeypatch.setattr(socket, "getfqdn", unavailable)
+    httpd, url = session_mod.serve(prepared)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    connection = http.client.HTTPConnection(url.removeprefix("http://"), timeout=5)
+    try:
+        connection.request("GET", "/")
+        assert connection.getresponse().status == 200
+    finally:
+        connection.close()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
 
 
 def get(url: str, path: str) -> tuple[int, str]:

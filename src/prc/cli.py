@@ -282,7 +282,10 @@ def _main(argv: list[str] | None = None) -> int:
     if args.command == "eval-session":
         from prc.evaluation.session import serve
 
-        httpd, url = serve(args.study, args.port)
+        def report_startup(phase: str) -> None:
+            print(f"paired-eval session: {phase}", file=sys.stderr, flush=True)
+
+        httpd, url = serve(args.study, args.port, report_startup=report_startup)
         print(f"paired-eval session: {url}", flush=True)
 
         try:

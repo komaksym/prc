@@ -10,9 +10,11 @@ import re
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from tempfile import TemporaryDirectory
 from typing import IO, Any, cast
 
@@ -585,7 +587,12 @@ def _resolve_allowed(root: Path, relative: str) -> Path | None:
     return candidate
 
 
-def serve(study_dir: Path, port: int = 0) -> tuple[HTTPServer, str]:
+def serve(
+    study_dir: Path, port: int = 0, *, report_startup: Callable[[str], None] | None = None
+) -> tuple[HTTPServer, str]:
+    if report_startup is not None:
+        report_startup("validating study")
+
     from prc.evaluation.kit import load_study
 
     load_study(study_dir)
@@ -784,10 +791,18 @@ def serve(study_dir: Path, port: int = 0) -> tuple[HTTPServer, str]:
             self.wfile.write(content)
 
     class Server(ThreadingHTTPServer):
+        def server_bind(self) -> None:
+            # HTTPServer resolves the bound address before it starts listening.
+            # This hub uses a numeric loopback address for all requests.
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = cast(tuple[str, int], self.server_address)
+
         def server_close(self) -> None:
             super().server_close()
             current.close()
 
+    if report_startup is not None:
+        report_startup("binding loopback listener")
     httpd = Server(("127.0.0.1", port), Handler)
 
     return httpd, f"http://127.0.0.1:{httpd.server_address[1]}"

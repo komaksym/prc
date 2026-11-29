@@ -279,6 +279,12 @@ def test_handoff_detects_deadline_mutation(
         assert len(records) == 1, result.stderr
         (record_path,) = records
         record = json.loads(record_path.read_text())
+        (server_log,) = tmp_path.glob("server-*.log")
+        assert server_log.read_text().splitlines()[:3] == [
+            "paired-eval session: validating study",
+            "paired-eval session: binding loopback listener",
+            f"paired-eval session: {record['url']}",
+        ]
         assert record["checks"]["preview_appears"]["pass"], record
         assert record["checks"]["screenshot_saved"]["pass"], record
         if expired:
