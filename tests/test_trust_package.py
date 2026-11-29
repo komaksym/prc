@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -95,23 +96,13 @@ def test_d14_codex_body_has_no_frontmatter() -> None:
         assert line.strip() != "---", "YAML frontmatter leaked into Codex section"
 
 
-def test_d16_verify_defaults_online_without_warm_cache() -> None:
-    script = (ROOT / "scripts/verify-release.sh").read_text()
-    has_mode = ('"$@"' in script) or ("OFFLINE" in script)
-    assert has_mode, "verify-release.sh has no explicit offline-mode handling"
-    bad = []
-    for ln in script.splitlines():
-        s = ln.strip()
-        if s.startswith("uv ") and "--offline" in s and "OFFLINE" not in s and "$" not in s:
-            bad.append(s)
-    assert not bad, "verify-release.sh requires a warm cache by default: " + str(bad)
-
-
-def test_d16_verify_offline_mode_has_real_cache_prerequisite() -> None:
-    script = (ROOT / "scripts/verify-release.sh").read_text().lower()
-    assert "offline" in script, "no explicit offline mode"
-    assert "warm" in script or "cache" in script, "no cache prerequisite mentioned"
-    assert "uv cache" in script or "cache dir" in script, "offline mode must check a real uv cache"
+def test_voice_model_url_is_separate_from_publishable_package_metadata() -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    voice = config["project"]["optional-dependencies"]["voice"]
+    assert not any(" @ " in req or req.startswith("en-core-web-sm") for req in voice)
+    (model,) = config["dependency-groups"]["voice-model"]
+    assert model.startswith("en-core-web-sm @ https://")
+    assert "en_core_web_sm-3.8.0-py3-none-any.whl" in model
 
 
 def test_d16_verify_uses_cached_chromium_without_downloads() -> None:

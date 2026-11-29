@@ -57,7 +57,8 @@ def _tesseract() -> str:
     version = infographic.tesseract_version()
     if not version:
         return (
-            "tesseract missing or unavailable (infographic gate unavailable; the card is used). "
+            "tesseract missing or unavailable. "
+            "With a board, `prc explain` exits 2 and publishes no infographic. "
             "Install it (for example `brew install tesseract`)."
         )
     return f"{version} ok"

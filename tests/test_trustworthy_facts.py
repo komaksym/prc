@@ -60,8 +60,8 @@ def test_nested_handlers_keep_names_through_typescript_satisfies() -> None:
     assert {d.qualname for d in parsed.definitions} == {"command.nested.done", "command.exec"}
 
 
-def test_large_browser_test_file_keeps_its_test_classification() -> None:
-    assert kind_of(Delta("src/e2e/puppeteer/__tests__/commandCenter.ts", True, 5, 1)) == "test"
+def test_large_browser_test_file_is_reported_as_uninspected() -> None:
+    assert kind_of(Delta("src/e2e/puppeteer/__tests__/commandCenter.ts", True, 5, 1)) == "opaque"
 
 
 @pytest.mark.parametrize("path", [".puppeteer/keyboard.ts", "e2e/keyboard.ts"])

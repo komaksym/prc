@@ -1,3 +1,26 @@
+# PR #10 review fixes, 2026-11-28
+
+## Summary
+
+Validate each P1 and P2 report against the reviewed revision. Fix confirmed
+bugs and misleading evidence in separate worktrees, then verify the combined
+changes and ask the reviewers to check the new head.
+
+- [ ] Fix explanation publication, image validation, narration, and acquisition.
+- [ ] Fix study input handling, process lifecycle, and verification gaps.
+- [ ] Reconcile reviewer findings in documentation, fixtures, and test coverage.
+- [ ] Run release verification, push the existing PR, and check the new reviews.
+
+## Follow-up on release and retry failures
+
+- [x] Run the release command with a cold online cache, a warm offline cache,
+  and a cold offline cache. Keep one behavior test for each mode.
+- [x] Separate direct child cleanup from ownership checks on an existing hub.
+  Reproduce startup and cleanup failures before testing the change in Chromium.
+- [x] Detect intervening writes even when a second tab restores the old value.
+  Reproduce the lost-response sequence in Chromium and check disjoint edits.
+- [ ] Run the release verifier and request independent review of the pushed SHA.
+
 # Pull request reconciliation, 2026-11-27
 
 ## Summary

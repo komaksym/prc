@@ -6,7 +6,8 @@
 # request. Each step writes <step>.out and <step>.err in <proof-dir>.
 # results.tsv has the exit code and seconds of each step. env.tsv records
 # the commit, the token state, the uv cache and the browser cache.
-# The script exits 1 when any step fails.
+# The board example expects exit 2 with a missing-candidate diagnostic.
+# The script exits 1 for unexpected failures.
 # PRC_REPO_URL and PRC_REF select another repository or branch.
 set -uo pipefail
 
@@ -22,9 +23,9 @@ repo_url=${PRC_REPO_URL:-https://github.com/komaksym/prc.git}
 ref=${PRC_REF:-main}
 work=$(mktemp -d "${TMPDIR:-/tmp}/prc-probe-XXXXXX")
 export UV_CACHE_DIR="$work/uv-cache"
-token=unset
+token='unset'
 if [ -n "${GITHUB_TOKEN:-}" ]; then
-	token=set
+	token='set'
 fi
 results="$proof/results.tsv"
 failed=0
@@ -46,6 +47,10 @@ step() {
 	"$@" > "$proof/$name.out" 2> "$proof/$name.err"
 	code=$?
 	printf '%s\t%s\t%s\t%s\n' "$name" "$code" "$(($(date +%s) - start))" "$source" >> "$results"
+	if [ "$name" = example ] && [ "$code" -eq 2 ] &&
+		grep -Fq 'prc explain: no gated infographic published (status: missing).' "$proof/$name.err"; then
+		return 0
+	fi
 	if [ "$code" -ne 0 ]; then
 		failed=1
 	fi

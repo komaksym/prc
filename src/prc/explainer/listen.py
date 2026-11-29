@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -22,10 +23,11 @@ from typing import Any
 
 from prc.explainer.check import scripted
 from prc.explainer.speech import code_tokens, heard_as, speakable
-from prc.explainer.voice import Backend, select
+from prc.explainer.voice import Backend, VoiceError, select
 
 MUESLI_APP_CLI = Path("/Applications/Muesli.app/Contents/MacOS/muesli-cli")
 INSTALL_HINT = "Install Muesli (it ships muesli-cli) or run `pip install openai-whisper`."
+SPAN_SEARCH_BUDGET = 100_000
 
 NUMBERS = {
     w: str(n)
@@ -56,7 +58,10 @@ NUMBERS = {
     )
 }
 
-GOOD = "The user gets s2e3, and ErrNotExist stays in next_episode.py."
+# End the sentence at the error name so the recognizer does not inflect "exist"
+# to agree with a following verb. Both controls use the same carrier phrases.
+GOOD = "The user gets s2e3. The constant is ErrNotExist. Look in next_episode.py."
+BAD = "The user gets sezz three. The constant is er knot eggs isst. Look in next epp so dee pie."
 
 # An identifier must sound like one unit: the pause between its words stays
 # small. Measured on Kokoro control clips (voice.pauses on control-good.wav):
@@ -147,9 +152,6 @@ def parakeet_words(cli: Path | str, wav: Path) -> list[dict[str, Any]]:
     return []
 
 
-BAD = "The user gets sezz three, and er knot eggs isst stays in next epp so dee pie."
-
-
 class ListenError(RuntimeError):
     """No recognizer, or no narration to check, worded for the person running the CLI."""
 
@@ -168,25 +170,167 @@ class TokenCheck:
     expect: str
     said: int
     heard: int
+    inconclusive: bool = False
 
     @property
     def ok(self) -> bool:
         return self.heard >= self.said
 
 
-def compact(text: str) -> str:
-    """Letters and digits only, with spelled numbers as digits and "dot" dropped."""
-    words = re.findall(r"[a-z0-9]+", text.lower())
-    return "".join(NUMBERS.get(w, w) for w in words if w != "dot")
+def _words(text: str) -> list[str]:
+    """Normalize spelling while keeping the edges of each written word."""
+    words = (w.replace("_", "") for w in re.findall(r"[a-z0-9_]+", text.lower()))
+    return [NUMBERS.get(w, w) for w in words if w and w != "dot"]
+
+
+def _span_groups(
+    candidates: list[tuple[int, int, str]], demand: Counter[str]
+) -> list[tuple[Counter[str], list[tuple[int, int, str]]]]:
+    parents = {spelling: spelling for spelling in demand}
+
+    def root(spelling: str) -> str:
+        while spelling != parents[spelling]:
+            parents[spelling] = parents[parents[spelling]]
+            spelling = parents[spelling]
+        return spelling
+
+    # Candidates arrive in start order. The furthest-reaching interval
+    # represents all active intervals, which overlap at the current start.
+    # A spelling shares one parent across all its occurrences.
+    furthest_end = 0
+    furthest_spelling = ""
+    for start, end, spelling in candidates:
+        if start < furthest_end:
+            parents[root(spelling)] = root(furthest_spelling)
+        if end > furthest_end:
+            furthest_end = end
+            furthest_spelling = spelling
+
+    groups: dict[str, tuple[Counter[str], list[tuple[int, int, str]]]] = {}
+    for spelling, count in demand.items():
+        group = root(spelling)
+        if group not in groups:
+            groups[group] = Counter(), []
+        groups[group][0][spelling] = count
+    for candidate in candidates:
+        groups[root(candidate[2])][1].append(candidate)
+    return list(groups.values())
+
+
+def _can_match_all(candidates: list[tuple[int, int, str]], demand: Counter[str]) -> bool | None:
+    """Find a complete assignment of nonoverlapping spans."""
+    spans: dict[str, list[tuple[int, int]]] = {spelling: [] for spelling in demand}
+    for start, end, spelling in candidates:
+        spans[spelling].append((start, end))
+    if any(len(spans[spelling]) < count for spelling, count in demand.items()):
+        return False
+
+    # Equal spellings have equal character lengths, so their spans end in
+    # start order. Taking the first available span of a chosen spelling
+    # leaves at least as much room for later matches as any other choice.
+    choices = list(spans.values())
+    pending = [(0, tuple(demand.values()))]
+    seen = set(pending)
+    budget = SPAN_SEARCH_BUDGET
+    width = len(choices)
+    while pending:
+        # Charge for the scan and for each count tuple built. This also
+        # bounds memory when a wide search generates many pending states.
+        budget -= width
+        if budget < 0:
+            return None
+        position, remaining = pending.pop()
+        next_spans = []
+        for index, count in enumerate(remaining):
+            if not count:
+                continue
+            options = choices[index]
+            first = bisect_left(options, position, key=lambda span: span[0])
+            if len(options) - first < count:
+                break
+            start, end = options[first]
+            next_spans.append((start, end, index))
+        else:
+            if not next_spans:
+                return True
+            # If a solution starts at or after the earliest ending span,
+            # that span can move to the front without creating an overlap.
+            earliest_end = min(end for _, end, _ in next_spans)
+            for start, end, index in next_spans:
+                if start < earliest_end:
+                    budget -= width
+                    if budget < 0:
+                        return None
+                    counts = remaining[:index] + (remaining[index] - 1,) + remaining[index + 1 :]
+                    state = (end, counts)
+                    if state not in seen:
+                        seen.add(state)
+                        pending.append(state)
+    return False
 
 
 def check_tokens(board: dict[str, Any], transcript: str) -> list[TokenCheck]:
     said = Counter(t for s in board["scenes"] for line in scripted(s) for t in code_tokens(line))
-    heard = compact(transcript)
+    expected = {token: "".join(_words(heard_as(token))) for token in said}
+    demand: Counter[str] = Counter()
+    for token, spelling in expected.items():
+        demand[spelling] += said[token]
+
+    words = _words(transcript)
+    # Only whole words can start or end an occurrence. Claim longer spellings
+    # first so a nested name cannot take the only match for a longer one.
+    limit = max(map(len, demand), default=0)
+    candidates: list[tuple[int, int, str]] = []
+    for start in range(len(words)):
+        spelling = ""
+        for end in range(start, len(words)):
+            spelling += words[end]
+            if len(spelling) > limit:
+                break
+            if spelling in demand:
+                candidates.append((start, end + 1, spelling))
+
+    starts = [start for start, _, _ in candidates]
+    ends = sorted(end for _, end, _ in candidates)
+
+    def priority(candidate: tuple[int, int, str]) -> tuple[int, int, int]:
+        start, end, spelling = candidate
+        # Among matches of the same length, prefer the one that leaves more
+        # other matches available. Count overlaps without comparing every pair.
+        overlaps = bisect_left(starts, end) - bisect_right(ends, start)
+        return -len(spelling), overlaps, start
+
+    heard: Counter[str] = Counter()
+    used: set[int] = set()
+    for start, end, spelling in sorted(candidates, key=priority):
+        span = range(start, end)
+        if heard[spelling] >= demand[spelling] or used.intersection(span):
+            continue
+        used.update(span)
+        heard[spelling] += 1
+
+    inconclusive: set[str] = set()
+    if heard != demand:
+        for group_demand, group_candidates in _span_groups(candidates, demand):
+            if all(heard[spelling] == count for spelling, count in group_demand.items()):
+                continue
+            matched_all = _can_match_all(group_candidates, group_demand)
+            if matched_all is True:
+                for spelling, count in group_demand.items():
+                    heard[spelling] = count
+            elif matched_all is None:
+                inconclusive.update(group_demand)
+
     checks = []
     for token, count in said.items():
-        expect = compact(heard_as(token))
-        checks.append(TokenCheck(token, expect, count, heard.count(expect)))
+        spelling = expected[token]
+        matched = min(count, heard[spelling])
+        heard[spelling] -= matched
+        checks.append(
+            TokenCheck(
+                token, spelling, count, matched, matched < count and spelling in inconclusive
+            )
+        )
     return checks
 
 
@@ -237,11 +381,20 @@ def _whisper() -> Engine | None:
         import whisper  # type: ignore
     except ImportError:
         return None
+    checkpoint = "base"
+    if os.environ.get("PRC_WHISPER_OFFLINE") == "1":
+        cache = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
+        path = cache / "whisper" / "base.pt"
+        if not path.is_file():
+            raise ListenError(
+                f"Offline verification needs the local Whisper base checkpoint: {path}"
+            )
+        checkpoint = str(path)
     model: list[Any] = []
 
     def transcribe(wav: Path) -> str:
         if not model:
-            model.append(whisper.load_model("base"))
+            model.append(whisper.load_model(checkpoint))
         return str(model[0].transcribe(str(wav), language="en", fp16=False)["text"])
 
     return Engine("whisper", "base", f"openai-whisper {whisper.__version__}", transcribe)
@@ -271,9 +424,13 @@ def calibrate(engine: Engine, voice: Backend, work: Path) -> dict[str, Any]:
     good = check_tokens(board, heard["good"])
     bad = check_tokens(board, heard["bad"])
     return {
-        "passed": all(c.ok for c in good) and not any(c.ok for c in bad),
+        "passed": all(c.ok for c in good) and not any(c.ok or c.inconclusive for c in bad),
         "good": {"said": speakable(GOOD), "heard": heard["good"], "ok": [c.ok for c in good]},
         "bad": {"said": BAD, "heard": heard["bad"], "ok": [c.ok for c in bad]},
+        "inconclusive": {
+            "good": [c.token for c in good if c.inconclusive],
+            "bad": [c.token for c in bad if c.inconclusive],
+        },
     }
 
 
@@ -284,9 +441,13 @@ def listen(folder: Path, choice: str = "auto") -> dict[str, Any]:
     if not narration.is_file() or run.get("voice") == "none":
         raise ListenError(f"{folder} has no narration audio to check.")
     engine = find_engine(choice)
+    try:
+        voice = select(run["voice"])
+    except VoiceError as error:
+        raise ListenError(str(error)) from error
     controls = folder / "listening"
     controls.mkdir(exist_ok=True)
-    calibration = calibrate(engine, select(run["voice"]), controls)
+    calibration = calibrate(engine, voice, controls)
     transcript = engine.transcribe(narration)
     checks = check_tokens(json.loads((folder / "board.json").read_text()), transcript)
     board_doc = json.loads((folder / "board.json").read_text())
@@ -303,7 +464,8 @@ def listen(folder: Path, choice: str = "auto") -> dict[str, Any]:
         "calibration": calibration,
         "transcript": transcript,
         "tokens": [dataclasses.asdict(c) | {"ok": c.ok} for c in checks],
-        "lost": [c.token for c in checks if not c.ok],
+        "lost": [c.token for c in checks if not c.ok and not c.inconclusive],
+        "inconclusive": [c.token for c in checks if c.inconclusive],
         "identifier_gaps": gaps,
         "passed": calibration["passed"] and all(c.ok for c in checks) and not gaps,
     }

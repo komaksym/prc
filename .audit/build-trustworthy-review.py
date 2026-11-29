@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -16,6 +17,19 @@ NL = "\n"
 
 def count(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
+
+
+def github_pr_url(provenance: dict, path: Path) -> str:
+    url = provenance.get("url")
+    if (
+        not isinstance(url, str)
+        or not re.fullmatch(
+            r"https://github\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*", url
+        )
+        or url.split("/")[4] in {".", ".."}
+    ):
+        raise SystemExit(f"{path}: expected an HTTPS GitHub pull request URL")
+    return url
 
 
 def listening_verdict(out: Path) -> str:
@@ -168,11 +182,16 @@ def migrate_worksheet(existing: str, slugs: list[str], urls: dict[str, str], exp
     return NL.join(parts)
 
 
+urls: dict[str, str] = {}
 for verified in report["cases"]:
     slug = verified["case"]
     case = root / slug
     provenance = json.loads((case / "provenance.json").read_text())
+    urls[slug] = github_pr_url(provenance, case / "provenance.json")
     out = Path(json.loads((case / "cli.json").read_text())["out"])
+    if not out.is_absolute():
+        identity = json.loads((case / "render-identity.json").read_text())
+        out = (Path(identity["cwd"]) / out).resolve()
     data = json.loads((out / "map.json").read_text())
     run = json.loads((out / "run.json").read_text())
     info = run["infographic"]
@@ -180,14 +199,18 @@ for verified in report["cases"]:
     stats = facts["stats"]
     cov = verified["line_coverage"]
     links = []
+    card_png = (out / "card.png").is_file()
+    card_html = (out / "card.html").is_file()
     for name, label in (
         ("map.html", "Interactive map"),
         ("video.mp4", "Narrated video"),
         ("doc.html", "Walkthrough"),
-        ("card.png", "PR card"),
         ("comment.md", "PR comment"),
     ):
         links.append(f'<a href="{quote(str((out / name).relative_to(root)))}">{label}</a>')
+    if card_png or card_html:
+        card = "card.png" if card_png else "card.html"
+        links.append(f'<a href="{quote(str((out / card).relative_to(root)))}">PR card</a>')
     original = html.escape((case / "original.diff").read_text())
     disclosure = "Infographic drawn by AI. Words from prc."
 
@@ -201,18 +224,19 @@ for verified in report["cases"]:
     gate = (
         f"Recorded infographic gate pass on attempt {attempt} of {len(info['attempts'])}."
         if info["status"] == "passed"
-        else f"No infographic passed the gate ({info['status']}). The card is the PR image."
+        else f"No infographic passed the gate ({html.escape(info['status'])})."
     )
     visuals = (
-        (
-            f'<figure><img src="{rel("infographic.png")}" alt="{disclosure}">'
-            f"<figcaption>{disclosure} {gate}</figcaption></figure>"
-            if info["status"] == "passed"
-            else f'<p class="pending">{gate}</p>'
-        )
-        + f'<figure><img src="{rel("card.png")}" alt="PR card computed from the code">'
-        "<figcaption>PR card, computed from the code. It is the fallback when no infographic passes.</figcaption></figure>"
+        f'<figure><img src="{rel("infographic.png")}" alt="{disclosure}">'
+        f"<figcaption>{disclosure} {gate}</figcaption></figure>"
+        if info["status"] == "passed"
+        else f'<p class="pending">{gate}</p>'
     )
+    if card_png:
+        visuals += (
+            f'<figure><img src="{rel("card.png")}" alt="PR card computed from the code">'
+            "<figcaption>Separate PR card preview, computed from the code.</figcaption></figure>"
+        )
     limits = (
         f"Symbol and call analysis is incomplete for {count(len(facts['limits']), 'file', 'files')}: "
         + ", ".join(f"{item['path']} ({item['reason']})" for item in facts["limits"])
@@ -225,7 +249,7 @@ for verified in report["cases"]:
         else ""
     )
     sections.append(
-        f'<section id="{slug}"><h2><a href="{html.escape(provenance["url"])}">{html.escape(data["pr"])}</a></h2>'
+        f'<section id="{slug}"><h2><a href="{html.escape(urls[slug])}">{html.escape(data["pr"])}</a></h2>'
         f'<p>{html.escape(data["title"])}</p><p class="revision">Base {provenance["base_sha"]}<br>Head {provenance["head_sha"]}</p>'
         f"<p>{count(stats['files'], 'file', 'files')} · +{sum(f['added'] for f in data['files'])} / −{sum(f['removed'] for f in data['files'])} lines · {count(stats['tests_touched'], 'test file', 'test files')} touched</p>"
         f'<p class="coverage">{cov["shown"]} of {cov["total"]} changed lines are on screen.{unavailable}</p>'
@@ -290,10 +314,6 @@ exposed = ", ".join(slugs)
     + "</main></body></html>"
     + NL
 )
-urls: dict[str, str] = {}
-for item in report["cases"]:
-    slug = item["case"]
-    urls[slug] = json.loads((root / slug / "provenance.json").read_text())["url"]
 sheet = root / "acceptance.md"
 if sheet.exists():
     sheet.write_text(migrate_worksheet(sheet.read_text(), slugs, urls, exposed))

@@ -1773,7 +1773,6 @@ video = [
     { name = "playwright" },
 ]
 voice = [
-    { name = "en-core-web-sm", marker = "python_full_version < '3.13'" },
     { name = "kokoro", marker = "python_full_version < '3.13'" },
     { name = "soundfile" },
     { name = "transformers", marker = "python_full_version < '3.13'" },
@@ -1787,10 +1786,12 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
 ]
+voice-model = [
+    { name = "en-core-web-sm", marker = "python_full_version < '3.13'" },
+]
 
 [package.metadata]
 requires-dist = [
-    { name = "en-core-web-sm", marker = "python_full_version < '3.13' and extra == 'voice'", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" },
     { name = "kokoro", marker = "python_full_version < '3.13' and extra == 'voice'", specifier = "==0.9.4" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "playwright", marker = "extra == 'video'", specifier = ">=1.55,<1.63" },
@@ -1812,6 +1813,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.6" },
 ]
+voice-model = [{ name = "en-core-web-sm", marker = "python_full_version < '3.13'", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }]
 
 [[package]]
 name = "preshed"

@@ -194,10 +194,6 @@ def build_parser() -> argparse.ArgumentParser:
     hear.add_argument("folder", type=Path, help="an explain output folder")
     hear.add_argument("--engine", default="auto", choices=["auto", "parakeet", "whisper"])
 
-    notes = sub.add_parser("notes-review", help="serve the per-PR notes review hub")
-    notes.add_argument("notes_dir", type=Path, help="dir with roster.json and notes.json")
-    notes.add_argument("--port", type=int, default=0)
-
     return parser
 
 
@@ -219,26 +215,6 @@ def _main(argv: list[str] | None = None) -> int:
 
         return 0
 
-    if args.command == "notes-review":
-        from prc.evaluation.notes import NotesError, serve
-
-        try:
-            httpd, url = serve(args.notes_dir, args.port)
-        except NotesError as error:
-            print(f"prc: {error}", file=sys.stderr)
-
-            return 1
-        print(f"notes-review session: {url}", flush=True)
-
-        try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            httpd.server_close()
-
-        return 0
-
     if args.command == "listen":
         from prc.explainer.listen import ListenError, listen
 
@@ -251,7 +227,12 @@ def _main(argv: list[str] | None = None) -> int:
             print("prc: the recognizer failed its planted controls", file=sys.stderr)
         for token in checked["lost"]:
             print(f"prc: the narration loses {token}", file=sys.stderr)
-        summary = {k: checked[k] for k in ("engine", "lost", "passed")}
+        for token in checked["inconclusive"]:
+            print(
+                f"prc: the listening check could not resolve overlapping matches for {token}",
+                file=sys.stderr,
+            )
+        summary = {k: checked[k] for k in ("engine", "lost", "inconclusive", "passed")}
         print(json.dumps(summary | {"report": str(args.folder / "listening.json")}, indent=2))
 
         return 0 if checked["passed"] else 1

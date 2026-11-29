@@ -32,16 +32,18 @@ uv run prc doctor
 ```
 
 Install `ffmpeg` and `ffprobe` with your system package manager if `doctor` reports them missing.
-Install `tesseract` to gate drawn infographics. `doctor` prints its version or reports it unavailable.
+Install `tesseract` before running `explain` with a board. The infographic gate requires it for a successful build.
+`doctor` prints its version or reports it unavailable.
 Missing voice backends do not prevent a silent render with `--voice none`.
 
 ## Render the offline example
 
-This example uses a hand-authored test board and a local fixture. It does not read GitHub.
+This example uses a hand-authored test board, a local fixture, and a checked-in infographic candidate.
 
 ```sh
 uv run prc board check tests/data/boards/shop.json --source fixture:shop
-uv run prc explain --source fixture:shop --board tests/data/boards/shop.json --voice none --out "$PWD/artifacts/explain"
+uv run prc explain --source fixture:shop --board tests/data/boards/shop.json \
+  --infographic tests/data/infographic/shop-brief.png --voice none --out "$PWD/artifacts/explain"
 ```
 
 The CLI prints the output folder and file paths as JSON.
@@ -70,7 +72,10 @@ Inspect those paths before restoring a backup or removing a lock. Publication do
 
 prc writes local files. It does not post comments, upload videos, or publish a repository.
 
-## A drawn infographic (required)
+## A drawn infographic for board runs
+
+Successful board runs now require a passing `--infographic` candidate.
+Callers that previously treated a board run without a candidate as success must update their commands.
 
 Every `explain` run writes `infographic/brief.json`. It holds the only lines a drawing may show.
 These are the headline, node lines, a legend, computed facts, the look-first rows, the risky rows, the test verdict and the disclosure "Infographic drawn by AI. Words from prc."
@@ -108,13 +113,16 @@ Split or joined OCR words must still cover the ordered brief text.
 Extra text below the confidence floor can escape detection. Icons that resemble letters can cause false rejection.
 When the brief has relations, the candidate must also have connecting ink for every pair of located node labels.
 A candidate that passes the word checks but lacks a connection returns `flat`.
-A candidate with no relations also returns `flat`, even when its word checks pass.
+A brief with no relations can pass on its word checks alone.
 PRC decodes candidate pixels with ffmpeg for the geometric check.
 The first passing drawing becomes `infographic.png`.
 The comment and the page then link to that image first. Every board build fails without a gated infographic.
 `infographic/check.json` lists each candidate's verdict, missing lines, foreign words, successful or failed reading modes, and for each relation whether it is drawn.
 It records the hash of the exact checked PNG bytes. `run.json` records the attempts.
-Without a passing candidate, nothing is published and the card stays.
+If no candidate passes on a board run, the command exits 2 and writes local evidence for review.
+If output already exists for that head, PRC preserves it and writes the failed attempt to a separate folder.
+Use `infographic/brief.json` to draw a candidate and `infographic/check.json` to diagnose rejected candidates.
+Rerun with `--infographic <candidate.png>` to complete the build.
 
 To check that the narration says every code name clearly, run `prc listen` on an explain output folder.
 
@@ -124,8 +132,9 @@ uv run prc listen artifacts/explain/<run>
 
 It transcribes the video's voice with Parakeet through Muesli's `muesli-cli` when Muesli is installed, or with Whisper base when `openai-whisper` is.
 First it checks the recognizer on planted controls: clear and garbled readings of the same code names, in the run's own voice.
-It exits 1 when a code name is heard fewer times than it is said, or when the controls fail.
+It exits 1 when a code name is heard fewer times than it is said, a match remains inconclusive, or the controls fail.
 `listening.json` records the recognizer, its model and version, the transcript and every code name's verdict.
+If too many transcript spans overlap to resolve a match within the search limit, the report lists that name under `inconclusive`.
 It also records the planted-control verdict. A recognizer pass does not decide human pacing or tone.
 Review the narration by ear and inspect the selected image before you post it.
 
@@ -226,14 +235,12 @@ Choose `--voice none` explicitly for silent output and estimated timing without 
 `--voice say` uses `/usr/bin/say` on macOS and ffmpeg for audio conversion.
 
 Kokoro needs the optional `voice` extra and Python 3.12 with this package's Python requirement.
-Installing that extra brings PyTorch and spaCy, including the `en_core_web_sm` model package.
+Installing that extra brings PyTorch and spaCy. Install the separate `en_core_web_sm` model before using Kokoro.
 The availability check requires that model before it selects Kokoro.
 First use downloads the Kokoro weights (`hexgrad/Kokoro-82M`) from Hugging Face.
 Review those downloads before choosing voice installation.
-Install the extra with uv from the lock. The spaCy model comes from its GitHub release,
-so a plain `pip install` cannot resolve the extra from package metadata alone.
-To keep the video extra when installing voice, use `uv sync --extra video --extra voice`.
-If the model is still missing, install it with `.venv/bin/python -m spacy download en_core_web_sm`.
+From a checkout, use `uv sync --extra video --extra voice --group voice-model`.
+From the built wheel, install the `voice` extra and run `python -m spacy download en_core_web_sm` in the same environment.
 First synthesis can still download Kokoro weights. Installed packages do not prove the weight cache is complete.
 Kokoro also needs the eSpeak phonemizer runtime. The backend currently defaults to Homebrew paths on macOS.
 Set `ESPEAK_DATA_PATH` and `PHONEMIZER_ESPEAK_LIBRARY` for a different installation.
@@ -255,13 +262,7 @@ The [launch thread](docs/launch/TWEET.md) is an unpublished draft.
 ## Other commands and verification
 
 `brief` computes a text brief. `review`, `status`, and `decide` retain the earlier review and freshness workflow.
-`notes-review` serves the per-PR notes review hub: each PR shows its title, GitHub link,
-live PRC artifacts (infographic, narrated video, clickable page), and one autosaving
-notes box backed by notes.json. The retired paired-study commands are gone; the graded
-study archive stays out of the hub. See
-[the notes hub recipe](.agents/skills/verify/features/notes.md) for the contract.
-The closed-study hub shows frozen keys and score meanings, scores multiple-choice answers,
-and saves your short-answer grades before displaying the exploratory analysis.
+The archived study tooling is outside the three-artifact release.
 Run `uv run prc --help` and a command's `--help` for its arguments.
 
 The repository verification command is:

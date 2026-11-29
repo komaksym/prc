@@ -54,13 +54,19 @@ def _is_file(word: str) -> bool:
 
 
 def is_code(word: str) -> bool:
-    if "." in word:
-        return _is_file(word)
-    if "_" in word.strip("_") or re.search(r"[a-z][A-Z]", word):
+    if _is_file(word):
         return True
-    return bool(re.search(r"[A-Za-z]", word) and re.search(r"\d", word)) and not COUNT.fullmatch(
-        word
-    )
+    return any(_is_identifier(part) for part in word.split("."))
+
+
+def _is_identifier(word: str) -> bool:
+    if not re.search(r"[A-Za-z]", word):
+        return False
+    if "_" in word or re.search(r"[a-z][A-Z]", word):
+        return True
+    if re.search(r"[A-Z]{2}[a-z]", word) and not re.fullmatch(r"[A-Z]+s", word):
+        return True
+    return bool(re.search(r"\d", word)) and not COUNT.fullmatch(word)
 
 
 def _say_part(part: str) -> str:
@@ -88,7 +94,7 @@ def say_token(word: str, voice: bool = True) -> str:
         return " ".join(words)
     words = [SOUNDS.get(w, w) for w in words]
     if (
-        "_" not in word
+        ("_" not in word or "." in word)
         and len(words) > 1
         and len(words[0]) > 1
         and words[0].isalpha()

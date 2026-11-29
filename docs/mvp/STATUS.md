@@ -1,15 +1,16 @@
 # PRC product and repository status
 
-Summary. The trustworthy PR explanation milestone passes its machine checks and awaits the user's acceptance of three real PR cases.
+Summary. The trustworthy PR explanation milestone has a historical machine-check pass and is unverified in this checkout. The user's acceptance of three real PR cases is pending.
 Public release acceptance remains incomplete. Repository reconciliation preserves the earlier baseline and evidence.
 
 Updated 2026-10-22. This file is the current status entry point. Historical plans and scoreboards retain their original results.
 
 ## Trustworthy PR explanation milestone
 
-The final source is 548d8ab in the readiness worktree. The assessment's defects have passing regressions.
-The clean-cache verifier passed lint, formatting, typecheck, 812 tests without skips, build and installed-wheel rendering.
-Proof is `artifacts/release/verify/run-uVHho9` in that worktree.
+The readiness worktree recorded a clean-cache pass at source `548d8ab`.
+The reported checks include lint, formatting, typecheck, 812 tests without skips, build and installed-wheel rendering.
+Its receipt, `artifacts/release/verify/run-uVHho9`, and the acceptance package are unavailable in a fresh checkout.
+The acceptance and inspection results below describe that historical run.
 
 The acceptance package contains librarySync#98, em#5756 and swarm-deploy#116 at pinned base and head revisions.
 Every case retains its original diff and five PRC outputs from the final installed wheel.
@@ -49,7 +50,6 @@ The regression invokes the real explain CLI with an older map classifying an E2E
 The repository check is `bash scripts/verify-release.sh` with the existing Chromium cache. It requires hygiene, lint, formatting, strict types, tests, build, clean-wheel installation, browser screenshots, and five output files. The 2026-10-08 receipt at `artifacts/release/verify/run-MZ8PLD` reported 572 tests and all required checks. That ignored receipt is historical and absent from a fresh checkout. A later STATUS proposal also pointed to `run-UULFOm`, but neither that receipt nor evidence for a current 572-test count is retained. Run the command again at the final commit; use only its fresh proof path for the current result.
 
 The reconciliation proof is `artifacts/release/verify/run-MZ8PLD`. It passed 572 tests and all required checks at that baseline.
-The later trustworthy milestone proof is `artifacts/release/verify/run-uVHho9`, as recorded above.
 The full check remains `bash scripts/verify-release.sh` with lint, format, strict types, tests, build and installed-wheel browser checks.
 
 ## Verification skill

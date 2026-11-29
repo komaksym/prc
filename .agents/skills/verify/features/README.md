@@ -10,4 +10,3 @@ Report untested entry points explicitly.
 - [Board tools](board.md) covers guide, code lookup, coverage, and receipt checks.
 - [Review state](review.md) covers local review, freshness, and decisions.
 - [Skill installation](install.md) covers disposable Claude and Codex destinations.
-- [Notes review hub](notes.md) covers every PR link, artifact, and notes box. Hub changes require `scripts/verify_notes_hub.py` PASS and cited proof. Operator-facing handoffs require scripts/handoff_study_hub.py with its supervised record under artifacts/study-v3/handoff/notes/.

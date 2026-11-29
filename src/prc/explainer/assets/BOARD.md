@@ -196,7 +196,7 @@ All commands read the map you pass.
 - `prc board coverage <board.json> --map <map.json>` prints how many changed lines are on screen.
 - `prc board check <board.json> --map <map.json>` checks the board. Fix what it prints and run it again until it prints receipts verified, a silent estimate, and the changed-line coverage.
 - `prc board preview <board.json> --map <map.json> [--out dir] [--git-dir dir]` renders two stills per scene into `<out>/<name>/keys/` (`NNa` mid-scene, `NNb` near the scene's end) without encoding a video, and prints layout warnings. It needs the cached Chromium but no ffmpeg, and writes no video or narration audio. `--git-dir` pins highlighting to a git checkout; without it (or a source repo) colors fall back to hunk text. Open the stills in an image viewer.
-- `prc explain --source <PR-URL> --board <board.json> --voice none --out <dir>` renders the full silent video.
+- `prc explain --source <PR-URL> --board <board.json> --infographic <candidate.png> --voice none --out <dir>` renders the full silent video. The candidate must pass the infographic gate for the command to succeed.
 
 A good reference board uses phrase cues, automatic group layout, and one diff scene of the lines that carry the change. Never place groups in pixels: give columns, rows, and items, not `x`, `y` or `w`.
 

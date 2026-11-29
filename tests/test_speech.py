@@ -22,6 +22,10 @@ from prc.explainer.speech import code_tokens, heard_as, speakable
         ),
         ("A WELCOME10 code.", "A WELCOME 10 code."),
         ("It reads parseYAMLFile.", "It reads parse, YAML file."),
+        ("Call __init__ then HTTPServer.", "Call init then HTTP, server."),
+        ("Read state_ then _cfg.", "Read state then config."),
+        ("Catch os.ErrNotExist.", "Catch os, error not exist."),
+        ("Read self.cfg_path.", "Read self, config path."),
     ],
 )
 def test_code_names_become_words(text: str, said: str) -> None:
@@ -95,6 +99,12 @@ def test_code_tokens_are_found_in_spoken_order() -> None:
         "next_episode.py",
     ]
     assert code_tokens("Note closes the Command Center on touch, with YAML and A.I.") == []
+    assert code_tokens("__init__ HTTPServer os.ErrNotExist self.cfg_path") == [
+        "__init__",
+        "HTTPServer",
+        "os.ErrNotExist",
+        "self.cfg_path",
+    ]
 
 
 def test_captions_keep_code_and_cues_still_match() -> None:

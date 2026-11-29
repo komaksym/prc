@@ -5,9 +5,11 @@
 # the cached Chromium via PLAYWRIGHT_BROWSERS_PATH (never downloads).
 set -euo pipefail
 
-UV_OFFLINE=""
+offline=false
+WITH_WHISPER="${PRC_VERIFY_WITH_WHISPER:-0}"
+WHISPER_REQUIREMENT="openai-whisper==20250625"
 if [ "${1:-}" = "--offline" ]; then
-  UV_OFFLINE="--offline"
+  offline=true
   shift
 fi
 if [ "$#" -ne 0 ]; then
@@ -15,7 +17,8 @@ if [ "$#" -ne 0 ]; then
   exit 2
 fi
 
-if [ -n "$UV_OFFLINE" ]; then
+if [ "$offline" = true ]; then
+  export UV_OFFLINE=true HF_HUB_OFFLINE=1 PRC_WHISPER_OFFLINE=1
   cache_dir="$(uv cache dir 2>/dev/null || true)"
   if [ -z "$cache_dir" ] || [ ! -d "$cache_dir" ] || [ -z "$(ls -A "$cache_dir" 2>/dev/null)" ]; then
     echo "verify-release.sh --offline needs a warm uv cache (empty or missing: ${cache_dir:-unknown}); run without --offline once to populate it from uv.lock." >&2
@@ -52,24 +55,27 @@ PY
 printf '%s\n' "$checkout" > "$proof/checkout.txt"
 cd "$checkout"
 git init --quiet
-uv sync --frozen --extra voice $UV_OFFLINE > "$proof/sync.log" 2>&1
-uv run $UV_OFFLINE ruff check . > "$proof/lint.log" 2>&1
-uv run $UV_OFFLINE ruff format --check . > "$proof/format.log" 2>&1
-uv run $UV_OFFLINE mypy > "$proof/typecheck.log" 2>&1
+uv sync --frozen --extra voice --group voice-model > "$proof/sync.log" 2>&1
+uv run ruff check . > "$proof/lint.log" 2>&1
+uv run ruff format --check . > "$proof/format.log" 2>&1
+uv run mypy > "$proof/typecheck.log" 2>&1
 # The listening E2E transcribes real speech. An offline check must run it; an online check
 # names the gap instead of skipping, because this script fails on a skipped case.
 pytest_args=(-q "--junitxml=$proof/tests.xml")
-if ! uv run $UV_OFFLINE python -c 'from prc.explainer.listen import find_engine; find_engine()' > "$proof/recognizer.log" 2>&1; then
-  if [ -n "$UV_OFFLINE" ]; then
-    echo "verify-release.sh --offline needs a speech recognizer to run the listening E2E: Muesli's muesli-cli or openai-whisper." >&2
+if [ "$WITH_WHISPER" = 1 ]; then
+  uv pip install --python .venv/bin/python "$WHISPER_REQUIREMENT" > "$proof/whisper-install.log" 2>&1
+fi
+if ! .venv/bin/python -c 'from prc.explainer.listen import find_engine; print(find_engine().name)' > "$proof/recognizer.log" 2>&1; then
+  if [ "$offline" = true ] || [ "$WITH_WHISPER" = 1 ]; then
+    echo "verify-release.sh needs a speech recognizer to run the listening E2E: Muesli's muesli-cli or openai-whisper." >&2
     exit 2
   fi
   echo "verify-release.sh found no speech recognizer; deselecting the listening E2E rather than skipping it." >&2
   pytest_args+=(-m "not needs_recognizer")
 fi
-uv run $UV_OFFLINE coverage run -m pytest "${pytest_args[@]}" > "$proof/tests.log" 2>&1
-uv run $UV_OFFLINE coverage xml -o "$proof/coverage.xml"
-python3 - "$proof/tests.xml" <<'PY'
+.venv/bin/python -m coverage run -m pytest "${pytest_args[@]}" > "$proof/tests.log" 2>&1
+.venv/bin/python -m coverage xml -o "$proof/coverage.xml"
+python3 - "$proof/tests.xml" "$WITH_WHISPER" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -77,8 +83,12 @@ cases = ET.parse(sys.argv[1]).findall('.//testcase')
 assert cases, 'no tests collected'
 skipped = [case.attrib for case in cases if case.find('skipped') is not None]
 assert not skipped, f'release checks skipped: {skipped}'
+if sys.argv[2] == '1':
+    assert any(
+        case.get('name') == 'test_explain_then_listen_hears_every_code_name' for case in cases
+    ), 'required listening E2E did not run'
 PY
-uv build $UV_OFFLINE --out-dir "$proof/dist" > "$proof/build.log" 2>&1
+uv build --out-dir "$proof/dist" > "$proof/build.log" 2>&1
 if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
   echo "verify-release.sh needs PLAYWRIGHT_BROWSERS_PATH pointing at a cached Chromium; refusing to download browsers." >&2
   echo "Example: PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache bash scripts/verify-release.sh" >&2
@@ -93,8 +103,11 @@ export PLAYWRIGHT_BROWSERS_PATH
 cp -R artifacts/e2e "$proof/e2e"
 printf 'Verified isolated release copy at %s\n' "$checkout"
 uv venv --python "$checkout/.venv/bin/python" "$proof/wheel-env" > "$proof/wheel-env.log" 2>&1
-uv export --frozen --no-dev --extra video --extra voice --no-hashes --no-emit-project $UV_OFFLINE --output-file "$proof/dist/wheel-requirements.txt" > "$proof/wheel-export.log" 2>&1
-uv pip install $UV_OFFLINE --python "$proof/wheel-env/bin/python" --requirement "$proof/dist/wheel-requirements.txt" "$proof/dist/prc-0.1.0-py3-none-any.whl[video,voice]" > "$proof/wheel-install.log" 2>&1
+uv export --frozen --no-dev --extra video --extra voice --group voice-model --no-hashes --no-emit-project --output-file "$proof/dist/wheel-requirements.txt" > "$proof/wheel-export.log" 2>&1
+uv pip install --python "$proof/wheel-env/bin/python" --requirement "$proof/dist/wheel-requirements.txt" "$proof/dist/prc-0.1.0-py3-none-any.whl[video,voice]" > "$proof/wheel-install.log" 2>&1
+if [ "$WITH_WHISPER" = 1 ]; then
+  uv pip install --python "$proof/wheel-env/bin/python" "$WHISPER_REQUIREMENT" > "$proof/wheel-whisper-install.log" 2>&1
+fi
 mkdir -p "$proof/smoke"
 cd "$proof/smoke"
 if [ -n "${HF_HUB_CACHE:-}" ]; then
@@ -106,7 +119,7 @@ else
 fi
 if [ -d "$hf_hub/models--hexgrad--Kokoro-82M" ]; then
   export HF_HUB_OFFLINE=1
-elif [ -n "$UV_OFFLINE" ]; then
+elif [ "$offline" = true ]; then
   echo "verify-release.sh --offline found no cached hexgrad/Kokoro-82M weights under $hf_hub; warm the cache once with network access instead of downloading during an offline check." >&2
   exit 2
 fi
@@ -119,11 +132,12 @@ board = json.load(open(sys.argv[1]))
 board['scenes'][-1]['say'].append('Start review at `apply_discount` in cart.py, with the WELCOME10 code.')
 json.dump(board, open(sys.argv[2], 'w'))
 PY
-"$proof/wheel-env/bin/prc" explain --source fixture:shop --board "$proof/board-code-names.json" --voice kokoro --infographic "$checkout/artifacts/e2e/infographic/shop-diagram.png" --out "$proof/wheel-output" > "$proof/wheel-cli.json" 2> "$proof/wheel-cli.log"
-if "$proof/wheel-env/bin/python" -c 'from prc.explainer.listen import find_engine; find_engine()' > "$proof/wheel-recognizer.log" 2>&1; then
+"$proof/wheel-env/bin/prc" explain --source fixture:shop --board "$proof/board-code-names.json" --voice kokoro --infographic "$checkout/tests/data/infographic/shop-brief.png" --out "$proof/wheel-output" > "$proof/wheel-cli.json" 2> "$proof/wheel-cli.log"
+export PRC_RELEASE_LISTEN=0
+if "$proof/wheel-env/bin/python" -c 'from prc.explainer.listen import find_engine; print(find_engine().name)' > "$proof/wheel-recognizer.log" 2>&1; then
   export PRC_RELEASE_LISTEN=1
-elif [ -n "$UV_OFFLINE" ]; then
-  echo "verify-release.sh --offline needs a speech recognizer to run the listening gate on the installed wheel." >&2
+elif [ "$offline" = true ] || [ "$WITH_WHISPER" = 1 ]; then
+  echo "verify-release.sh needs a speech recognizer to run the listening gate on the installed wheel." >&2
   exit 2
 else
   echo "verify-release.sh found no speech recognizer; the listening gate on the installed wheel is not run here." >&2

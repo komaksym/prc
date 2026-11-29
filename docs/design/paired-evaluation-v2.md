@@ -53,15 +53,20 @@ Each reading has a 20-minute server clock that continues across page refreshes a
 
 The service reveals only the next identity before timing starts.
 It reveals the assigned aid and questions after timing starts.
+The browser saves edited fields during the reading.
+If another tab saves a different value for the same field, copy your pending edits before you reload.
+Compare them with the saved values before submitting.
 A familiarity report refuses the timed reading and retains that outcome as unknown.
 It does not replace the PR. Missing outcomes stay in analysis.
 
 GitHub opens at **Files changed**, but other GitHub review surfaces remain available.
 The live page remains mutable even when a head SHA is recorded.
-The server verifies the live head and captured Lens comment before each real reading.
+Before each real reading, the server verifies the live head, comparison merge base, and captured Lens comment.
 A changed revision or failed verification refuses the reading.
 External GitHub can expose Lens on a PRC reading. The local service cannot prevent that exposure.
 Exposure reports survive grading and appear with the analysis.
+For a timed-out reading, the results field `cross_exposure_submit` uses the last saved exposure draft.
+The blinded grading sheet omits exposure reports.
 
 ## Grading
 

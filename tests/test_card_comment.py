@@ -652,6 +652,7 @@ def assert_readable(blob: str, expected: str, limit: int = 2) -> None:
     want = _squash(expected)
     if want in blob:
         return
+    assert len(want) > 3, f"{expected!r} not readable at 800px"
     spans = [
         blob[i : i + len(want) + d]
         for d in (-2, -1, 0, 1, 2)
@@ -661,7 +662,13 @@ def assert_readable(blob: str, expected: str, limit: int = 2) -> None:
     assert best <= limit, f"{expected!r} not readable at 800px (best distance {best})"
 
 
-def _ocr_text(png: Path) -> str:
+@pytest.mark.parametrize(("blob", "label"), [("go", "CI"), ("got", "OK!"), ("get", "Yes")])
+def test_short_ocr_labels_reject_unrelated_text(blob: str, label: str) -> None:
+    with pytest.raises(AssertionError, match="not readable"):
+        assert_readable(blob, label)
+
+
+def _ocr_text(png: Path, *, psm: str = "11") -> str:
     """Sparse-text mode: the card is separate tiles and columns, not one page of prose.
 
     The default page mode joins the six tile labels into one line and misreads them.
@@ -671,7 +678,7 @@ def _ocr_text(png: Path) -> str:
         ["sips", "-Z", "800", str(png), "--out", str(small)], check=True, capture_output=True
     )
     out = subprocess.run(
-        ["tesseract", str(small), "stdout", "--psm", "11"],
+        ["tesseract", str(small), "stdout", "--psm", psm],
         capture_output=True,
         text=True,
         check=True,
@@ -719,8 +726,11 @@ def test_card_png_renders_and_ocr_finds_stats_and_names(tmp_path: Path) -> None:
     for value in (stats.files, stats.symbols_changed, stats.call_sites, stats.tests_touched):
         assert str(value) in found, value
     labels = ["files", "parsed symbols", "resolved call sites", "test file", "CI", "direct test"]
-    for label in [*labels, stats.ci_text]:
+    for label in labels:
         assert_readable(found, label)
+    # Sparse-text mode misreads the small CI ratio as "4/1". Page mode reads it
+    # in the statistic row, so the expected ratio still requires an exact match.
+    assert_readable(_squash(_ocr_text(png, psm="3")), stats.ci_text)
     names = [e.name for e in card.look_first(m)]
     names += [r.path for r in card.risky(m)]
     names += [u.name for u in card.untested(m)[:3]]

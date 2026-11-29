@@ -5,16 +5,46 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from bisect import bisect_left
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from prc.explainer import listen
 from prc.explainer.listen import ListenError, check_tokens, find_engine
-from prc.explainer.voice import available
+from prc.explainer.voice import Backend, VoiceError, available
 
 SHOP_BOARD = Path(__file__).resolve().parent / "data" / "boards" / "shop.json"
+
+
+def test_offline_whisper_needs_a_local_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def load_model(name: str) -> SimpleNamespace:
+        calls.append(name)
+        return SimpleNamespace(transcribe=lambda *_args, **_kwargs: {"text": "ok"})
+
+    monkeypatch.setenv("PRC_WHISPER_OFFLINE", "1")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setitem(
+        sys.modules,
+        "whisper",
+        SimpleNamespace(__version__="test", load_model=load_model),
+    )
+    with pytest.raises(ListenError, match="Whisper base checkpoint"):
+        find_engine("whisper")
+    assert not calls
+
+    checkpoint = tmp_path / "whisper" / "base.pt"
+    checkpoint.parent.mkdir()
+    checkpoint.touch()
+    assert find_engine("whisper").transcribe(tmp_path / "audio.wav") == "ok"
+    assert calls == [str(checkpoint)]
+
 
 LIBRARYSYNC_SAY = [
     "Now up next starts after the furthest watched episode.",
@@ -49,6 +79,11 @@ def test_error_name_heard_as_other_words_is_lost() -> None:
     assert check_tokens(board, clear)[0].ok
 
 
+def test_inflected_error_name_still_fails_strict_matching() -> None:
+    board = _board("The constant is ErrNotExist.")
+    assert not check_tokens(board, "The constant is error not exists.")[0].ok
+
+
 def test_spelled_numbers_and_spacing_count_as_heard() -> None:
     board = _board("The user gets s2e3.", "A WELCOME10 code, in note.ts.")
     heard = "The user gets S two E three. A welcome ten code, in Note, TS."
@@ -70,6 +105,130 @@ def test_no_engine_fails_with_install_hint(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(ListenError, match="Muesli") as error:
         find_engine("auto")
     assert "openai-whisper" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "heard", ["apply discount code", "apply_discount_code", "ApplyDiscountCode"]
+)
+def test_longer_name_cannot_satisfy_shorter_name(heard: str) -> None:
+    checks = check_tokens(_board("Call apply_discount and apply_discount_code."), heard)
+    assert [(c.token, c.heard) for c in checks] == [
+        ("apply_discount", 0),
+        ("apply_discount_code", 1),
+    ]
+
+
+def test_equal_pronunciations_need_distinct_occurrences() -> None:
+    board = _board("Call apply_discount and ApplyDiscount.")
+    assert sum(c.heard for c in check_tokens(board, "Call apply discount.")) == 1
+    assert all(c.ok for c in check_tokens(board, "Apply discount. Apply discount."))
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "foo bar baz qux then foobarbazqux",
+        "foo bar bazqux then foo barbaz qux",
+        "foo barbaz qux then foo bar bazqux",
+    ],
+)
+def test_longer_name_uses_occurrence_without_shorter_overlap(transcript: str) -> None:
+    checks = check_tokens(_board("Call fooBar and fooBarBazQux."), transcript)
+    assert [(check.token, check.heard) for check in checks] == [
+        ("fooBar", 1),
+        ("fooBarBazQux", 1),
+    ]
+
+
+def test_compact_longer_name_leaves_split_shorter_name_available() -> None:
+    checks = check_tokens(_board("Call fooBar and fooBarBaz."), "foo bar baz then foobarbaz")
+    assert all(check.ok for check in checks)
+
+
+def test_overlapping_names_use_distinct_occurrences_when_available() -> None:
+    board = _board("Say `alpha_bravo` and `alpha_alpha`.")
+    checks = check_tokens(board, "alpha alpha bravo alpha alpha alpha")
+    assert [(check.token, check.heard) for check in checks] == [
+        ("alpha_bravo", 1),
+        ("alpha_alpha", 1),
+    ]
+
+
+def test_independent_span_groups_do_not_multiply_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    stems = [
+        "account",
+        "asset",
+        "bucket",
+        "cache",
+        "client",
+        "comment",
+        "device",
+        "event",
+        "folder",
+        "graph",
+        "invoice",
+        "message",
+    ]
+    names = [name for stem in [*stems, "missing"] for name in (f"load_{stem}", f"{stem}_state")]
+    board = _board("Inspect " + ", ".join(f"`{name}`" for name in names) + ".")
+    segments = [f"load {stem} state" for stem in stems]
+    transcript = " then ".join([*segments, "load missing state", *segments])
+    lookups = 0
+
+    def counted_bisect(*args: Any, **kwargs: Any) -> int:
+        nonlocal lookups
+        lookups += 1
+        assert lookups < 5_000
+        return bisect_left(*args, **kwargs)
+
+    monkeypatch.setattr(listen, "bisect_left", counted_bisect)
+    assert [check.token for check in check_tokens(board, transcript) if not check.ok] == [
+        "load_missing"
+    ]
+    assert all(check.ok for check in check_tokens(board, transcript + " then load missing state"))
+
+
+def test_inconclusive_span_search_is_recorded_in_cli_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from prc.cli import main
+
+    board = _board("Say `alpha_bravo` and `alpha_alpha`.")
+    (tmp_path / "board.json").write_text(json.dumps(board))
+    (tmp_path / "run.json").write_text('{"voice":"fixture"}')
+    (tmp_path / "narration.wav").touch()
+    engine = listen.Engine(
+        "fixture", "fixture", "fixture", lambda _: "alpha alpha bravo alpha alpha alpha"
+    )
+    monkeypatch.setattr(listen, "find_engine", lambda _: engine)
+    monkeypatch.setattr(listen, "select", lambda _: object())
+    monkeypatch.setattr(listen, "calibrate", lambda *_: {"passed": True})
+    monkeypatch.setattr(listen, "SPAN_SEARCH_BUDGET", 0, raising=False)
+
+    assert main(["listen", str(tmp_path)]) == 1
+    output = capsys.readouterr()
+    assert json.loads(output.out)["inconclusive"] == ["alpha_bravo"]
+    assert "alpha_bravo" in output.err
+    report = json.loads((tmp_path / "listening.json").read_text())
+    assert report["inconclusive"] == ["alpha_bravo"]
+    assert report["lost"] == []
+    assert report["passed"] is False
+
+
+def test_missing_recorded_backend_is_a_cli_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from prc.cli import main
+
+    def missing(name: str) -> Backend:
+        raise VoiceError(f"{name} is unavailable")
+
+    (tmp_path / "run.json").write_text('{"voice":"kokoro"}')
+    (tmp_path / "narration.wav").touch()
+    monkeypatch.setattr(listen, "select", missing)
+    monkeypatch.setattr(listen, "find_engine", lambda choice: object())
+    assert main(["listen", str(tmp_path)]) != 0
+    assert "kokoro is unavailable" in capsys.readouterr().err
 
 
 @pytest.mark.needs_recognizer

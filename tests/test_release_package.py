@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tarfile
@@ -8,6 +9,73 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("mode", ["online-cold", "offline-warm", "offline-cold"])
+def test_release_cache_modes_and_failed_attempt_evidence(tmp_path: Path, mode: str) -> None:
+    root = tmp_path / "project"
+    (root / "scripts").mkdir(parents=True)
+    script = root / "scripts/verify-release.sh"
+    script.write_bytes((ROOT / "scripts/verify-release.sh").read_bytes())
+    (root / "scripts/check-hygiene.sh").write_bytes(
+        (ROOT / "scripts/check-hygiene.sh").read_bytes()
+    )
+    test = root / "tests/test_card_receipts.py"
+    test.parent.mkdir()
+    test.write_text('"""Release regression sentinel."""\n')
+    for name in ("eval/runs/2026-10-06-full", "docs/media"):
+        (root / name).mkdir(parents=True)
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "add", "scripts/verify-release.sh", "tests/test_card_receipts.py"],
+        check=True,
+    )
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    cache = tmp_path / "uv-cache"
+    cache.mkdir()
+    if mode == "offline-warm":
+        (cache / "cached-package").touch()
+    uv = commands / "uv"
+    uv.write_text(
+        "#!/bin/sh\n"
+        'if [ "$*" = "cache dir" ]; then echo "$UV_CACHE_DIR"; exit 0; fi\n'
+        'if [ "$1" != "sync" ]; then exit 18; fi\n'
+        'if [ -z "${UV_OFFLINE:-}" ]; then\n'
+        '  case " $* " in *" --offline "*) exit 19;; esac\n'
+        "fi\n"
+        "sh -c 'echo \"stopped-before-sync uv=${UV_OFFLINE:-unset} "
+        "HF=${HF_HUB_OFFLINE:-unset} Whisper=${PRC_WHISPER_OFFLINE:-unset}\" >&2'\n"
+        "exit 17\n"
+    )
+    uv.chmod(0o755)
+    env = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "UV_CACHE_DIR": str(cache)}
+    env.pop("UV_OFFLINE", None)
+    env.pop("HF_HUB_OFFLINE", None)
+    env.pop("PRC_WHISPER_OFFLINE", None)
+    proof = root / "artifacts/release/verify"
+    command = ["bash", str(script)]
+    offline = mode.startswith("offline")
+    if offline:
+        command.append("--offline")
+    if mode == "offline-cold":
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        assert result.returncode == 2, result.stderr
+        assert "needs a warm uv cache" in result.stderr
+        assert not proof.exists()
+        return
+    for _ in range(2):
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        assert result.returncode == 17, result.stderr
+    logs = list(proof.rglob("sync.log"))
+    assert len(logs) == 2, f"expected two preserved run logs, found {logs}"
+    setting = "1" if offline else "unset"
+    uv_setting = "true" if offline else "unset"
+    assert all(f"uv={uv_setting} HF={setting} Whisper={setting}" in log.read_text() for log in logs)
+    for path in proof.glob("run-*/checkout.txt"):
+        checkout = Path(path.read_text().strip())
+        assert (checkout / "tests/test_card_receipts.py").read_text() == test.read_text()
+    assert not (proof / "latest-success.txt").exists()
 
 
 @pytest.mark.parametrize("source, expected", [("value = 1\n", 17), ("import missing\n", 18)])
@@ -24,10 +92,10 @@ def test_release_copy_preserves_lint_scope(tmp_path: Path, source: str, expected
     shutil.copyfile(ROOT / "scripts/check-hygiene.sh", root / "scripts/check-hygiene.sh")
     (root / ".gitignore").write_text("artifacts/\n")
     (root / "source.py").write_text(source)
-    (root / "artifacts").mkdir()
-    (root / "artifacts/experiment.py").write_text("import unused\n")
+    (root / "docs/media/artifacts").mkdir(parents=True)
+    (root / "docs/media/artifacts/experiment.py").write_text("import unused\n")
     subprocess.run(["git", "init", "--quiet", str(root)], check=True)
-    subprocess.run(["git", "-C", str(root), "add", "--force", "."], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
     commands = tmp_path / "bin"
     commands.mkdir()
     uv = commands / "uv"
@@ -51,46 +119,9 @@ def test_release_copy_preserves_lint_scope(tmp_path: Path, source: str, expected
         assert "All checks passed" in log.read_text()
     else:
         assert "source.py" in log.read_text()
+    checkout = Path((log.parent / "checkout.txt").read_text().strip())
+    assert (checkout / "docs/media/artifacts/experiment.py").is_file()
     assert "experiment.py" not in log.read_text()
-
-
-def test_failed_release_runs_keep_separate_evidence(tmp_path: Path) -> None:
-    import os
-
-    root = tmp_path / "project"
-    (root / "scripts").mkdir(parents=True)
-    script = root / "scripts/verify-release.sh"
-    script.write_bytes((ROOT / "scripts/verify-release.sh").read_bytes())
-    (root / "scripts/check-hygiene.sh").write_bytes(
-        (ROOT / "scripts/check-hygiene.sh").read_bytes()
-    )
-    test = root / "tests/test_card_receipts.py"
-    test.parent.mkdir()
-    test.write_text('"""Release regression sentinel."""\n')
-    for name in ("eval/runs/2026-10-06-full", "docs/media"):
-        (root / name).mkdir(parents=True)
-    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
-    subprocess.run(
-        ["git", "-C", str(root), "add", "scripts/verify-release.sh", "tests/test_card_receipts.py"],
-        check=True,
-    )
-    commands = tmp_path / "bin"
-    commands.mkdir()
-    uv = commands / "uv"
-    uv.write_text("#!/bin/sh\necho stopped-before-sync >&2\nexit 17\n")
-    uv.chmod(0o755)
-    env = {**os.environ, "PATH": f"{commands}:{os.environ['PATH']}"}
-    proof = root / "artifacts/release/verify"
-    for _ in range(2):
-        result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
-        assert result.returncode == 17, result.stderr
-    logs = list(proof.rglob("sync.log"))
-    assert len(logs) == 2, f"expected two preserved run logs, found {logs}"
-    assert all("stopped-before-sync" in log.read_text() for log in logs)
-    for path in proof.glob("run-*/checkout.txt"):
-        checkout = Path(path.read_text().strip())
-        assert (checkout / "tests/test_card_receipts.py").read_text() == test.read_text()
-    assert not (proof / "latest-success.txt").exists()
 
 
 def test_generated_eval_audio_stays_out_of_git(tmp_path: Path) -> None:
@@ -150,8 +181,6 @@ def test_installed_video_extra_can_use_the_available_browser(tmp_path: Path) -> 
         check=False,
     )  # fmt: skip
     assert installed.returncode == 0, installed.stderr
-    import os
-
     doctor_env = dict(os.environ)
     cached = doctor_env.get("PLAYWRIGHT_BROWSERS_PATH") or str(
         ROOT / "artifacts" / "release" / "browser-cache"

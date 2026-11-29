@@ -6,7 +6,7 @@ prc is not ready to release as a pull request visualizer. On one Mac, a fresh cl
 
 This report checks seven conditions on a fresh clone of public `main` at `eeaba4b`. It lists each defect with a pull request and a way to see it again. It ends with the work that a release needs and the decisions that belong to the owner.
 
-[RELEASE.md](RELEASE.md) (2026-10-07) is the earlier status. [PUBLISH.md](PUBLISH.md) is the operator checklist. The decision trail for this report is [readiness-2026-10-08.tsv](../../.audit/readiness-2026-10-08.tsv). Each row records one decision, its reason, its evidence and its result.
+[RELEASE.md](RELEASE.md) (2026-10-07) is the earlier status. [PUBLISH.md](PUBLISH.md) is the operator checklist. This report records the readiness decisions and rationale. The separate decision TSV is unavailable in this checkout.
 
 ## Verdict by check
 
