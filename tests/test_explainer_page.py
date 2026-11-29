@@ -6,9 +6,12 @@ import hashlib
 import html
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MAP = ROOT / "tests/data/explainer/maps/pr12.json"
@@ -973,4 +976,67 @@ def test_code_line_under_a_callout_opens_its_hunk(tmp_path: Path) -> None:
         assert page.locator("#panel").is_visible()
         assert page.locator("#panel-diff .hk-hit").count() == 1
         page.screenshot(path=str(tmp_path / "callout-hunk.png"))
+        browser.close()
+
+
+def test_code_html_drops_token_classes_the_highlighter_never_emits() -> None:
+    from prc.explainer.page import _code_html
+
+    out = _code_html("x = 1", "https://github.com/o/r/blob/s/a.py#L1", [
+        {"text": "x", "cls": "k' onmouseover='alert(1)"},
+        {"text": " = ", "cls": ""},
+        {"text": "1", "cls": "n"},
+    ])  # fmt: skip
+
+    assert "onmouseover" not in out
+    assert "<span class='t-n'>1</span>" in out
+
+
+def test_oversized_image_is_never_read_into_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from prc.explainer import page
+
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "big.png").write_bytes(b"\x89PNG" + b"0" * (page.IMAGE_LIMIT + 1))
+    git = ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "big.png"], check=True)
+    subprocess.run([*git, "commit", "-qm", "big"], check=True)
+    head = subprocess.run(
+        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    def refuse(*_: object) -> object:
+        raise AssertionError("an oversized image must not be read")
+
+    monkeypatch.setattr(page, "_git_reader", refuse)
+    out = page._image_html("big.png", "added", "https://github.com/o/r/blob/s/big.png",
+                           str(work / ".git"), head, head)  # fmt: skip
+
+    assert out is not None and "Image file;" in out
+
+
+def test_seek_mounts_the_scene_that_holds_the_time(tmp_path: Path) -> None:
+    from playwright.sync_api import sync_playwright
+
+    from prc.explainer.check import verify_board
+    from prc.explainer.page import render_page
+    from prc.explainer.render import render
+    from prc.explainer.voice import NoneBackend
+
+    m, board, _ = _change()
+    facts = verify_board(board, m)
+    render(board, m, facts, tmp_path, NoneBackend(), None, keys_only=True)
+    render_page(board, m, tmp_path, 4.0, has_video=False)
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        page.goto((tmp_path / "page.html").as_uri())
+        page.wait_for_function("window.prcPage !== undefined")
+        second = page.evaluate("window.PRC.board.scenes[1].start")
+        page.evaluate(f"window.prcPage.seek({second} + 0.01)")
+        assert page.evaluate("window.prcPage.scene()") == 1
+        assert page.locator("#strip button").nth(1).get_attribute("aria-current") == "step"
         browser.close()

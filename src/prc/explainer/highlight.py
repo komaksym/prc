@@ -42,6 +42,7 @@ CLASS = [
     ("variable.builtin", "k"),
     ("function", "f"),
 ]
+TOKEN_CLASSES = frozenset(c for _, c in CLASS)
 
 SKIP_BYTES = 512 * 1024
 
@@ -228,6 +229,18 @@ def _git_reader(git_dir: str, head_sha: str, base_sha: str) -> Callable[[str, st
         return r.stdout
 
     return read
+
+
+def git_blob_size(git_dir: str, sha: str, path: str) -> int:
+    """The byte size of one file at one commit, read without loading its contents."""
+    r = subprocess.run(
+        ["git", "--git-dir", git_dir, "cat-file", "-s", f"{sha}:{path}"],
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"git cat-file failed for {path} at {sha[:7]}: {r.stderr.strip()}")
+    return int(r.stdout)
 
 
 def attach_tokens(

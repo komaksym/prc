@@ -200,5 +200,17 @@
 
   fit();
   show(0);
-  window.prcPage = { show: show, seek: function (t) { seek(t); }, scene: function () { return cur; } };
+  // Seeking to a time first mounts the scene that holds it, as the audio clock does.
+  function seekAny(t) {
+    var i = 0;
+    while (i < scenes.length - 1 && t >= scenes[i].end) i += 1;
+    if (i !== cur) {
+      cur = i;
+      closePanel(false);
+      mount(i);
+      update();
+    }
+    seek(t);
+  }
+  window.prcPage = { show: show, seek: seekAny, scene: function () { return cur; } };
 })();
