@@ -172,8 +172,13 @@ uv run prc board show --map map.json
 uv run prc board find --map map.json "date_added"
 uv run prc board check board.json --map map.json
 uv run prc board coverage board.json --map map.json
-uv run prc explain --source https://github.com/komaksym/linkedin-mdp/pull/12 --map map.json --board board.json --voice none --out "$PWD/artifacts/explain"
+uv run prc explain --source https://github.com/komaksym/linkedin-mdp/pull/12 --map map.json --board board.json --voice none --out "$PWD/artifacts/explain-brief"
 ```
+
+When the command exits with `no gated infographic published`, open the brief
+named in the message. Draw a candidate using [A drawn infographic](#a-drawn-infographic-required).
+Repeat the final command with `--infographic candidate.png` and the intended
+output directory.
 
 `--map` uses a stored capture and skips live acquisition. It does not establish that the PR is still current.
 Its run manifest reports `map_source: stored` and a null `live_head_sha`. The captured SHA remains in `stored_head_sha`.
