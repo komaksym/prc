@@ -71,8 +71,12 @@
       r.setAttribute('role', 'button');
       r.setAttribute('tabindex', '0');
       r.setAttribute('aria-label', 'Open hunk for ' + targets[k].label);
-      r.addEventListener('click', function () { openHunk(k); });
-      r.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); openHunk(k); } });
+      r.addEventListener('click', function (e) {
+        if (!e.target.closest('a[href]')) openHunk(k);
+      });
+      r.addEventListener('keydown', function (e) {
+        if (e.target === r && e.key === 'Enter') { e.preventDefault(); openHunk(k); }
+      });
     });
     hint.textContent = !regions.length ? '' : targets[0].id ? 'Click a box to open its hunk.' : 'Click a code line to open its hunk.';
     var links = (data.receipts || [])[i] || [];

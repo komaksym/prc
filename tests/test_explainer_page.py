@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 MAP = ROOT / "tests/data/explainer/maps/pr12.json"
@@ -47,6 +48,56 @@ def _data(page: str) -> dict[str, Any]:
     return json.loads(found.group(1).replace("<\\/", "</"))  # type: ignore[no-any-return]
 
 
+def _blob(m: dict[str, Any], path: str, line: int, removed: bool = False) -> str:
+    sha = m["base_sha" if removed else "head_sha"]
+    return f"https://github.com/{m['pr'].split('#')[0]}/blob/{sha}/{quote(path)}#L{line}"
+
+
+def test_hunk_context_numbers_link_to_their_own_snapshots(tmp_path: Path) -> None:
+    from playwright.sync_api import sync_playwright
+
+    from prc.explainer.check import verify_board
+    from prc.explainer.page import files_url, render_page
+    from prc.explainer.render import render
+    from prc.explainer.voice import NoneBackend
+
+    m, board, line = _change()
+    path = board["scenes"][1]["file"]
+    file = next(f for f in m["files"] if f["path"] == path)
+    file["hunks"][0]["lines"] = [
+        line,
+        {"op": " ", "old": 98, "new": 99, "text": "context"},
+    ]
+    render(board, m, verify_board(board, m), tmp_path, NoneBackend(), None, keys_only=True)
+    repo, number = m["pr"].split("#")
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True)
+        page = browser.new_page(reduced_motion="reduce")
+        for missing in (None, "base_sha", "head_sha"):
+            captured = {key: value for key, value in m.items() if key != missing}
+            out = tmp_path / (missing or "both")
+            render_page(board, captured, out, 1, has_video=False)
+            page.goto((out / "page.html").as_uri())
+            page.get_by_role("button", name="Go to scene 2").click()
+            page.locator("#scale .pg-hit").first.press("Enter")
+
+            n = line["new"]
+            assert page.locator("#panel-gh").get_attribute("href") == (
+                files_url(repo, number, path, n) if missing == "head_sha" else _blob(m, path, n)
+            )
+            links = page.locator("#panel-diff .hk-ctx a")
+            assert links.nth(0).get_attribute("href") == (
+                _blob(m, path, 98, removed=True)
+                if missing != "base_sha"
+                else files_url(repo, number, path, 98, True)
+            )
+            assert links.nth(1).get_attribute("href") == (
+                files_url(repo, number, path, 99) if missing == "head_sha" else _blob(m, path, 99)
+            )
+            page.screenshot(path=str(out / "context-citations.png"))
+        browser.close()
+
+
 def test_files_url_points_at_the_line_in_the_pr_files_view() -> None:
     from prc.explainer.page import files_url
 
@@ -58,20 +109,19 @@ def test_files_url_points_at_the_line_in_the_pr_files_view() -> None:
 
 
 def test_page_carries_the_board_and_one_hunk_target_per_code_row(tmp_path: Path) -> None:
-    from prc.explainer.page import files_url, render_page
+    from prc.explainer.page import render_page
 
     m, board, line = _change()
     path = board["scenes"][1]["file"]
     page = render_page(board, m, tmp_path, 12.5, has_video=True, infographic=b"png")
     data = _data(page)
-    owner_repo, number = m["pr"].split("#")
 
     assert data["board"] == board
     assert data["targets"][0] == []
     [target] = data["targets"][1]
     assert target == {
         "label": f"{path} line {line['new']}",
-        "url": files_url(owner_repo, number, path, line["new"]),
+        "url": _blob(m, path, line["new"]),
         "hunk": target["hunk"],
         "key": f"+{line['new']}",
     }
@@ -195,7 +245,7 @@ def test_page_footer_receipts_open_their_lines_on_github(tmp_path: Path) -> None
     from playwright.sync_api import sync_playwright
 
     from prc.explainer.check import verify_board
-    from prc.explainer.page import files_url, render_page
+    from prc.explainer.page import render_page
     from prc.explainer.render import render
     from prc.explainer.voice import NoneBackend
 
@@ -214,7 +264,7 @@ def test_page_footer_receipts_open_their_lines_on_github(tmp_path: Path) -> None
         links = page.locator("#scale .efoot a")
         page.wait_for_function("document.querySelectorAll('#scale .efoot a').length > 0")
         hrefs = [links.nth(i).get_attribute("href") for i in range(links.count())]
-        assert hrefs == [files_url(owner_repo, number, p, n) for p, n, _ in picks]
+        assert hrefs == [_blob(m, p, n) for p, n, _ in picks]
         with context.expect_page() as opened:
             links.first.click()
         assert opened.value.url == hrefs[0]
@@ -237,7 +287,7 @@ def test_url_in_a_code_row_opens_its_line_on_github(tmp_path: Path) -> None:
     from playwright.sync_api import sync_playwright
 
     from prc.explainer.check import verify_board
-    from prc.explainer.page import files_url, render_page
+    from prc.explainer.page import render_page
     from prc.explainer.render import render
     from prc.explainer.voice import NoneBackend
 
@@ -250,8 +300,7 @@ def test_url_in_a_code_row_opens_its_line_on_github(tmp_path: Path) -> None:
     page_html = render_page(board, m, tmp_path, 4.0, has_video=False)
     data = _data(page_html)
     hunk = data["hunks"][data["targets"][1][0]["hunk"]]
-    owner_repo, number = str(m["pr"]).split("#")
-    line_url = files_url(owner_repo, number, board["scenes"][1]["file"], line["new"])
+    line_url = _blob(m, board["scenes"][1]["file"], line["new"])
     assert url in _link_texts(hunk, line_url), "the URL is not one link to its line"
     with sync_playwright() as driver:
         browser = driver.chromium.launch()
@@ -270,7 +319,7 @@ def test_commit_sha_and_file_line_in_a_code_row_open_the_line(tmp_path: Path) ->
     # 2026-10-15 click audit on linkedin-mdp #5: action pins and a `client.py:124` note
     # in changed lines showed as bare references.
     from prc.explainer.check import verify_board
-    from prc.explainer.page import files_url, render_page
+    from prc.explainer.page import render_page
     from prc.explainer.render import render
     from prc.explainer.voice import NoneBackend
 
@@ -282,8 +331,7 @@ def test_commit_sha_and_file_line_in_a_code_row_open_the_line(tmp_path: Path) ->
     render(board, m, facts, tmp_path, NoneBackend(), None, keys_only=True)
     data = _data(render_page(board, m, tmp_path, 4.0, has_video=False))
     hunk = data["hunks"][data["targets"][1][0]["hunk"]]
-    owner_repo, number = str(m["pr"]).split("#")
-    line_url = files_url(owner_repo, number, board["scenes"][1]["file"], line["new"])
+    line_url = _blob(m, board["scenes"][1]["file"], line["new"])
     for ref in (sha, "client.py:124"):
         assert ref in _link_texts(hunk, line_url), ref + " is not one link to its line"
 
@@ -347,7 +395,7 @@ def test_list_scene_cites_open_their_lines_on_github(tmp_path: Path) -> None:
     from playwright.sync_api import sync_playwright
 
     from prc.explainer.check import verify_board
-    from prc.explainer.page import files_url, render_page
+    from prc.explainer.page import render_page
     from prc.explainer.render import render
     from prc.explainer.voice import NoneBackend
 
@@ -366,7 +414,6 @@ def test_list_scene_cites_open_their_lines_on_github(tmp_path: Path) -> None:
     facts = verify_board(board, m)
     render(board, m, facts, tmp_path, NoneBackend(), None, keys_only=True)
     render_page(board, m, tmp_path, board["scenes"][-1]["end"], has_video=False)
-    owner_repo, number = str(m["pr"]).split("#")
     with sync_playwright() as driver:
         browser = driver.chromium.launch()
         context = browser.new_context(viewport={"width": 1280, "height": 800})
@@ -377,7 +424,15 @@ def test_list_scene_cites_open_their_lines_on_github(tmp_path: Path) -> None:
         page.wait_for_function("document.querySelectorAll('.list .c a').length === 2")
         links = page.locator(".list .c a")
         hrefs = [links.nth(i).get_attribute("href") for i in range(links.count())]
-        assert hrefs == [files_url(owner_repo, number, p, n) for p, n, _ in picks]
+        with context.expect_page(timeout=3000) as opened:
+            links.first.press("Enter")
+        opened.value.wait_for_load_state()
+        assert opened.value.url == hrefs[0]
+        assert page.locator("#panel").is_hidden()
+        page.locator("#scale .pg-hit").first.press("Enter")
+        assert page.locator("#panel").is_visible()
+        page.keyboard.press("Escape")
+        assert hrefs == [_blob(m, p, n) for p, n, _ in picks]
         assert [links.nth(i).inner_text() for i in range(2)] == [
             f"{p.rsplit('/', 1)[-1]}:{n}" for p, n, _ in picks
         ]
@@ -405,7 +460,7 @@ def test_group_boxes_open_their_lines_and_the_reading_path_links_every_unit(
     facts = verify_board(board, m)
     render(board, m, facts, tmp_path, NoneBackend(), None, keys_only=True)
     render_page(board, m, tmp_path, board["scenes"][-1]["end"], has_video=False)
-    owner_repo, number = str(m["pr"]).split("#")
+    repo, number = m["pr"].split("#")
     with sync_playwright() as driver:
         browser = driver.chromium.launch()
         context = browser.new_context(viewport={"width": 1280, "height": 900})
@@ -419,15 +474,13 @@ def test_group_boxes_open_their_lines_and_the_reading_path_links_every_unit(
             page.wait_for_selector("#panel:not([hidden])")
             assert page.locator("#panel").is_visible()
             assert page.locator("#panel-title").inner_text() == f"{path} line {n}"
-            assert page.locator("#panel-gh").get_attribute("href") == files_url(
-                owner_repo, number, path, n
-            )
+            assert page.locator("#panel-gh").get_attribute("href") == _blob(m, path, n)
             assert page.locator("#panel-diff .hk-hit").count() == 1
             page.keyboard.press("Escape")
             page.wait_for_selector("#panel", state="hidden")
         receipts = page.locator("#receipts a")
         assert [receipts.nth(i).get_attribute("href") for i in range(receipts.count())] == [
-            files_url(owner_repo, number, p, n) for p, n, _ in picks
+            _blob(m, p, n) for p, n, _ in picks
         ]
         assert page.locator(".pg-key-i").count() == 5
         assert "reading path" in page.locator("#not-covered").inner_text()
@@ -438,7 +491,10 @@ def test_group_boxes_open_their_lines_and_the_reading_path_links_every_unit(
         assert names.count() == len(all_units)
         hrefs = {names.nth(i).get_attribute("href") for i in range(names.count())}
         assert hrefs == {
-            files_url(owner_repo, number, u["path"], u["line"], u["removed"]) for u in all_units
+            _blob(m, u["path"], u["line"], u["removed"])
+            if u["line"]
+            else files_url(repo, number, u["path"])
+            for u in all_units
         }
         # 2026-10-15 click audit: the path:line label beside each name was plain text.
         cites = page.locator("#reading .rd-p")

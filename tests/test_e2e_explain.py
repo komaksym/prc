@@ -338,8 +338,10 @@ def test_stored_map_check_and_outputs_share_reclassified_facts(
             assert "def test_probe(): pass" in page.locator("#stage").inner_text()
             page.click("#scale .pg-hit")
             page.wait_for_selector("#panel:not([hidden])", timeout=15000)
-            href = page.get_attribute("#panel-gh", "href")
-            assert href is not None and "/pull/" in href and "#diff-" in href and "R1" in href
+            repo = rebuilt["pr"].split("#")[0]
+            assert page.get_attribute("#panel-gh", "href") == (
+                f"https://github.com/{repo}/blob/{rebuilt['head_sha']}/{path}#L1"
+            )
             page.screenshot(path=str(artifact / "page.png"), full_page=True)
         finally:
             browser.close()

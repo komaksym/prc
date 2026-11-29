@@ -4,7 +4,7 @@ The stage mounts one scene with the video engine (engine.js and engine.css), so
 each frame is a frame of the video. Narration is the video's own audio track,
 played over the current scene's time window; at the scene end the next scene
 takes over. Code rows, list items and group boxes on the stage open their hunk
-in a side panel with an Open on GitHub link to the line in the PR files view.
+in a side panel with an Open on GitHub link to the captured source line.
 
 Below the stage, the reading path goes deeper than the video: when the board has
 a reading list, every changed unit (function, method, class, module lines, CI
@@ -19,6 +19,9 @@ import html
 import json
 import re
 from collections import Counter
+from collections.abc import Callable
+from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +31,7 @@ from prc.explainer.preflight import line_coverage
 from prc.explainer.themes import look
 from prc.explainer.units import Unit, units
 from prc.explainer.units import key as unit_key
+from prc.presentation.urlpolicy import github_blob_url
 from prc.tones import key_html, key_script
 
 _URL = re.compile(r"https?://[^\s'\"<>`]+[^\s'\"<>`.,;:)\]}]")
@@ -118,26 +122,39 @@ def _key(op: str, n: int) -> str:
     return ("-" if op == "-" else "+") + str(n)
 
 
-def _row(ln: dict[str, Any], owner_repo: str, number: str, path: str, dim: bool = False) -> str:
+LineLink = Callable[[str, int, bool], str]
+
+
+def _line_link(owner_repo: str, number: str, base_sha: str = "", head_sha: str = "") -> LineLink:
+    def link(path: str, line: int, removed: bool) -> str:
+        try:
+            return f"{github_blob_url(owner_repo, base_sha if removed else head_sha, path)}#L{line}"
+        except ValueError:
+            return files_url(owner_repo, number, path, line, removed)
+
+    return link
+
+
+def _row(ln: dict[str, Any], link: LineLink, path: str, dim: bool = False) -> str:
     """One diff row the way GitHub draws it: old line number, new line number, sign, text."""
     op = ln.get("op") or " "
     num = int(ln["old"] if op == "-" else ln["new"])
-    line_url = files_url(owner_repo, number, path, num, op == "-")
+    line_url = link(path, num, op == "-")
     cls = {"+": "hk-add", "-": "hk-del"}.get(op, "hk-ctx") + (" hk-dim" if dim else "")
     sign = {"+": "+", "-": "−"}.get(op, "")
 
-    def cell(n: Any) -> str:
+    def cell(n: Any, removed: bool) -> str:
         if n is None:
             return "<td class='hk-n'></td>"
         return (
-            f"<td class='hk-n'><a href='{html.escape(line_url)}' target='_blank' rel='noopener'>"
+            f"<td class='hk-n'><a href='{html.escape(link(path, n, removed))}' target='_blank' rel='noopener'>"
             f"{n}</a></td>"
         )
 
     old = ln.get("old") if op != "+" else None
     new = ln.get("new") if op != "-" else None
     return (
-        f"<tr class='{cls}' data-k='{_key(op, num)}'>{cell(old)}{cell(new)}"
+        f"<tr class='{cls}' data-k='{_key(op, num)}'>{cell(old, True)}{cell(new, False)}"
         f"<td class='hk-s'>{sign}</td>"
         f"<td class='hk-t'>{_code_html(str(ln.get('text', '')), line_url, ln.get('tokens'))}</td></tr>"
     )
@@ -157,8 +174,8 @@ def _gap(count: int | None, say: str = "unchanged") -> str:
     )
 
 
-def _hunk_html(h: dict[str, Any], owner_repo: str, number: str, path: str) -> str:
-    rows = [_row(ln, owner_repo, number, path) for ln in h.get("lines", [])]
+def _hunk_html(h: dict[str, Any], link: LineLink, path: str) -> str:
+    rows = [_row(ln, link, path) for ln in h.get("lines", [])]
     head = f"@@ −{h.get('old_start', '?')} +{h.get('new_start', '?')} @@"
     return f"<p class='hk-head'>{head}</p><table class='hk'><tbody>{''.join(rows)}</tbody></table>"
 
@@ -173,7 +190,13 @@ def _num(ln: dict[str, Any]) -> int | None:
 
 
 def fold_rows(
-    u: Unit, f: dict[str, Any], owner_repo: str, number: str, inside: frozenset[str] = frozenset()
+    u: Unit,
+    f: dict[str, Any],
+    owner_repo: str,
+    number: str,
+    inside: frozenset[str] = frozenset(),
+    *,
+    link: LineLink | None = None,
 ) -> list[str]:
     """The unit's lines in diff order, as GitHub shows them.
 
@@ -186,6 +209,7 @@ def fold_rows(
     """
     mine = {unit_key(ln) for ln in u["lines"]} | set(inside)
     path = str(f["path"])
+    source = link or partial(files_url, owner_repo, number)
 
     def own(ln: dict[str, Any]) -> bool:
         return (
@@ -201,7 +225,7 @@ def fold_rows(
             and bool(str(ln.get("text", "")).strip())
             and unit_key(ln) not in mine
         )
-        return _row(ln, owner_repo, number, path, dim=other)
+        return _row(ln, source, path, dim=other)
 
     def fold(run: list[dict[str, Any]]) -> str:
         changed = sum(1 for ln in run if ln.get("op") in ("+", "-"))
@@ -252,8 +276,7 @@ def fold_rows(
     return rows
 
 
-def _hunks(m: dict[str, Any]) -> tuple[list[str], dict[tuple[str, str], int]]:
-    owner_repo, number = str(m["pr"]).split("#")
+def _hunks(m: dict[str, Any], link: LineLink) -> tuple[list[str], dict[tuple[str, str], int]]:
     hunks: list[str] = []
     where: dict[tuple[str, str], int] = {}
     for f in m.get("files", []):
@@ -263,7 +286,7 @@ def _hunks(m: dict[str, Any]) -> tuple[list[str], dict[tuple[str, str], int]]:
                 where[(f["path"], _key(op, ln.get("old") if op == "-" else ln.get("new")))] = len(
                     hunks
                 )
-            hunks.append(_hunk_html(h, owner_repo, number, f["path"]))
+            hunks.append(_hunk_html(h, link, f["path"]))
     return hunks, where
 
 
@@ -297,9 +320,8 @@ def _refs(scene: dict[str, Any]) -> list[Ref]:
 
 
 def _targets(
-    board: dict[str, Any], m: dict[str, Any], where: dict[tuple[str, str], int]
+    board: dict[str, Any], link: LineLink, where: dict[tuple[str, str], int]
 ) -> list[list[dict[str, Any]]]:
-    owner_repo, number = str(m["pr"]).split("#")
     out = []
     for scene in board["scenes"]:
         entries = []
@@ -307,7 +329,7 @@ def _targets(
             key = ("-" if removed else "+") + str(n)
             entry = {
                 "label": f"{path} line {n}" + (" (removed)" if removed else ""),
-                "url": files_url(owner_repo, number, path, n, removed),
+                "url": link(path, n, removed),
                 "hunk": where.get((path, key), -1),
                 "key": key,
             }
@@ -318,9 +340,13 @@ def _targets(
     return out
 
 
-def _receipts(board: dict[str, Any], m: dict[str, Any]) -> list[list[dict[str, str]]]:
+def _cite_url(link: LineLink, ref: str) -> str:
+    path, n = ref.rsplit(":", 1)
+    return link(path, abs(int(n)), int(n) < 0)
+
+
+def _receipts(board: dict[str, Any], link: LineLink) -> list[list[dict[str, str]]]:
     """Every cite of each scene as a link; the video footer has room for four, the page shows all."""
-    owner_repo, number = str(m["pr"]).split("#")
     out = []
     for scene in board["scenes"]:
         links = []
@@ -330,11 +356,32 @@ def _receipts(board: dict[str, Any], m: dict[str, Any]) -> list[list[dict[str, s
                 {
                     "label": f"{path.rsplit('/', 1)[-1]}:{abs(int(n))}"
                     + (" (old)" if int(n) < 0 else ""),
-                    "url": files_url(owner_repo, number, path, abs(int(n)), int(n) < 0),
+                    "url": _cite_url(link, c["line"]),
                 }
             )
         out.append(links)
     return out
+
+
+def _page_board(board: dict[str, Any], link: LineLink, diff: LineLink) -> dict[str, Any]:
+    """Pin source links in the page's copy of the filled video board."""
+    page_board = deepcopy(board)
+    for scene in page_board["scenes"]:
+        replacements = {}
+        for path, n, removed, _ in _refs(scene):
+            replacements[diff(path, n, removed)] = link(path, n, removed)
+        for cite in scene.get("cite", []):
+            ref = cite["line"]
+            replacements[_cite_url(diff, ref)] = _cite_url(link, ref)
+        for row in scene.get("rows", []) if scene["type"] == "receipt" else []:
+            if "line" in row:
+                ref = row["line"]
+                replacements[_cite_url(diff, ref)] = _cite_url(link, ref)
+        parts = [*scene.get("footer_parts", []), *scene.get("rows", []), *scene.get("items", [])]
+        for part in parts:
+            if part.get("url") in replacements:
+                part["url"] = replacements[part["url"]]
+    return page_board
 
 
 def _say_html(say: Any) -> str:
@@ -486,12 +533,14 @@ def _unit_html(
     head_sha: str = "",
     base_sha: str = "",
 ) -> str:
-    url = files_url(owner_repo, number, u["path"], u["line"], u["removed"])
+    link = _line_link(owner_repo, number, base_sha, head_sha)
+    line = u["line"]
+    url = link(u["path"], line, u["removed"]) if line else files_url(owner_repo, number, u["path"])
     tone = ROLE_TONE.get(str(u["role"]), "change")
     name = u["name"] if u["kind"] != "module" else f"{u['path'].rsplit('/', 1)[-1]} module lines"
     where = f"{u['path']}:{u['line']}" if u["line"] else u["path"]
     count = len(u["lines"])
-    rows = [] if parent is not None else fold_rows(u, f, owner_repo, number, inside)
+    rows = [] if parent is not None else fold_rows(u, f, owner_repo, number, inside, link=link)
     if parent is not None:
         code = (
             f"<p class='rd-in'>Its {count} "
@@ -643,7 +692,11 @@ def _header(m: dict[str, Any], has_video: bool, has_info: bool, ink: str = "dark
     owner_repo = str(m["pr"]).split("#")[0]
     pr = html.escape(str(m["pr"]))
     pr_link = f"<a href='{html.escape(m['url'])}'>{pr}</a>" if m.get("url") else pr
-    commit = f"https://github.com/{owner_repo}/commit/{m['head_sha']}"
+    head = str(m.get("head_sha") or "")
+    commit = f"https://github.com/{owner_repo}/commit/{html.escape(head)}"
+    head_link = (
+        f" · head <a href='{commit}'><code>{html.escape(head[:7])}</code></a>" if head else ""
+    )
     actions = ""
     if has_info:
         actions += "<button id='info-open' type='button'>Infographic</button>"
@@ -652,8 +705,8 @@ def _header(m: dict[str, Any], has_video: bool, has_info: bool, ink: str = "dark
     return (
         "<header class='pg-head'><div class='pg-id'>"
         f"<h1>{re.sub(r'`([^`]+)`', r'<code>\1</code>', html.escape(str(m['title'])))}</h1>"
-        f"<p class='pg-meta'>{pr_link} · {html.escape(str(m['author']))} · head "
-        f"<a href='{commit}'><code>{str(m['head_sha'])[:7]}</code></a></p>{key_html(ink)}</div>"
+        f"<p class='pg-meta'>{pr_link} · {html.escape(str(m['author']))}{head_link}</p>"
+        f"{key_html(ink)}</div>"
         f"<div class='pg-actions'>{actions}</div></header>"
     )
 
@@ -681,12 +734,14 @@ def render_page(
     notice = board.get("notice")
     if isinstance(notice, str) and notice.strip():
         notice_html = f"<p class='pg-notice'>{html.escape(notice)}</p>"
-    hunks, where = _hunks(m)
+    owner_repo, number = str(m["pr"]).split("#")
+    link = _line_link(owner_repo, number, str(m.get("base_sha", "")), str(m.get("head_sha", "")))
+    hunks, where = _hunks(m, link)
     data = {
-        "board": board,
+        "board": _page_board(board, link, partial(files_url, owner_repo, number)),
         "hunks": hunks,
-        "targets": _targets(board, m, where),
-        "receipts": _receipts(board, m),
+        "targets": _targets(board, link, where),
+        "receipts": _receipts(board, link),
         "names": scene_names(board),
     }
     has_info = infographic is not None
