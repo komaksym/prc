@@ -303,3 +303,34 @@ def test_phrase_cues_keep_narration_order() -> None:
                 assert sent["start"] <= c["t"] <= sent["start"] + sent["dur"], (s["i"], c["at"])
 
     assert order, "mdp17b must have phrase cues to compare"
+
+
+def test_render_board_checks_screens_against_the_given_evidence_dir(tmp_path: Path) -> None:
+    board = json.loads((DATA / "boards" / "mdp12.json").read_text())
+    board["scenes"].insert(
+        1,
+        {
+            "type": "screens",
+            "say": ["One view."],
+            "images": [{"path": "evidence/view.png", "label": "A view"}],
+            "caption": "One view",
+            "source_url": "https://github.com/komaksym/linkedin-mdp/pull/12",
+        },
+    )
+    beside = tmp_path / "map"
+    beside.mkdir()
+    map_path = beside / "map.json"
+    shutil.copy(DATA / "maps" / "pr12.json", map_path)
+    (beside / "evidence.json").write_text(json.dumps({"shots": [{"path": "evidence/view.png"}]}))
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    (prepared / "evidence.json").write_text(json.dumps({"shots": [{"path": "evidence/other.png"}]}))
+
+    with pytest.raises(SystemExit, match="'evidence/view.png' is not in evidence.json"):
+        render.render_board(
+            _write(board, tmp_path),
+            map_path,
+            tmp_path / "out",
+            NoneBackend(),
+            evidence_dir=prepared,
+        )

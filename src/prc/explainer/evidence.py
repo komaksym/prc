@@ -74,7 +74,12 @@ def load_beside(map_path: Path | None) -> dict[str, Any] | None:
     """Read the prepared evidence.json beside the map, if present."""
     if map_path is None:
         return None
-    path = Path(map_path).parent / "evidence.json"
+    return load_evidence(Path(map_path).parent)
+
+
+def load_evidence(folder: Path) -> dict[str, Any] | None:
+    """Read the prepared evidence.json in a PR folder, if present."""
+    path = folder / "evidence.json"
     if not path.is_file():
         return None
     data: dict[str, Any] = json.loads(path.read_text())

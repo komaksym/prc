@@ -15,7 +15,7 @@ from typing import Any
 from prc.explainer import highlight
 from prc.explainer.check import verify_board
 from prc.explainer.diffrows import diff_layout, pair_rows, prepare, wrap_row
-from prc.explainer.evidence import copy_shots, load_beside
+from prc.explainer.evidence import copy_shots, load_evidence
 from prc.explainer.jointest import document
 from prc.explainer.jointest import run as join_run
 from prc.explainer.page import files_url
@@ -489,25 +489,6 @@ def render_board(
     """Check, fill and render a board file against a map file. Used by tests and the CLI."""
     board = json.loads(board_path.read_text())
     m = json.loads(map_path.read_text())
-    evidence = load_beside(map_path)
-    facts = verify_board(board, m, evidence)
-    if evidence_dir is None:
-        evidence_dir = map_path.parent
-    return render(board, m, facts, out, backend, git_dir, evidence_dir=evidence_dir)
-
-
-def render_look(src: Path, out: Path, name: str, keys_only: bool = False) -> Rendered:
-    """Record a finished output again in another look: same board, same narration.
-
-    src holds board.json (filled and timed), map.json and narration.wav from a full
-    render. No voice synthesis runs, so every look of a pull request says the same words
-    at the same times.
-    """
-    check_tools(need_video=not keys_only)
-    theme = look(name)
-    board = json.loads((src / "board.json").read_text())
-    out.mkdir(parents=True, exist_ok=True)
-    copy_shots(board, src, out)
-    duration = float(board["duration"])
-    warnings = record(board, out, src / "narration.wav", duration, theme, keys_only)
-    return Rendered(duration, int(round(duration * FPS)) + 1, warnings, [])
+    folder = map_path.parent if evidence_dir is None else Path(evidence_dir)
+    facts = verify_board(board, m, load_evidence(folder))
+    return render(board, m, facts, out, backend, git_dir, evidence_dir=folder)
