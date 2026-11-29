@@ -1,6 +1,6 @@
 /* Look: Control on paper. The dark baseline layout and cards on warm paper.
    Light ink for the key (prc/tones.py LIGHT). Same shapes, same motion as the baseline. */
-:root { --prc-bg: #FBF8F1; --prc-text: #26231E; --prc-dim: #B9AD93; }
+:root { --prc-bg: #FBF8F1; --prc-text: #26231E; --prc-dim: #6E675C; }
 html, body, .emount { background: #FBF8F1; }
 body { color: #26231E; }
 .emount .eheader { color: #8A8172; } .emount .eheader b { color: #26231E; }
@@ -49,7 +49,7 @@ body { color: #26231E; }
 
 .diff .dlabel code { color: #8A4D00; } .diff .dpath { color: #8A8172; } .diff .dpath b { color: #26231E; }
 .diff .code { border-color: #E4DCCB; background: #FFFFFF; }
-.drow { color: #26231E; } .drow .ln { color: #A79C86; } .drow.gap .tx { color: #B9AD93; }
+.drow { color: #26231E; } .drow .ln { color: var(--prc-dim); } .drow.gap .tx { color: #B9AD93; }
 .drow .k { color: #1F5FBF; } .drow .s { color: #8A4D00; } .drow .n { color: #B7791F; }
 .drow .c { color: #8A8172; } .drow .f { color: #6B3FA0; }
 
@@ -62,7 +62,7 @@ body.pg button:focus-visible, body.pg a:focus-visible, body.pg summary:focus-vis
 .pg-head h1, .pg-read h2 { color: #1D1A15; }
 .pg-meta, .pg-counter, .rd-lead, .rd-role h3, .rd-st, .pg-nc, .hk-key { color: #6E675C; }
 .pg-key, .rd-in { color: #4A453C; }
-.pg-hint, .pg-rc, .pg-more, .rd-p, .rd-bin { color: #8A8172; }
+.pg-hint, .pg-rc, .pg-more, .rd-p, .rd-bin { color: var(--prc-dim); }
 .pg-stage { border-color: #E4DCCB; }
 body.pg .pg-play { background: #B7791F; color: #FFFFFF; border-color: #B7791F; }
 body.pg .pg-play:hover:not(:disabled) { background: #9A6416; }
@@ -82,7 +82,7 @@ body.pg .pg-strip button.on { border-color: #B7791F; color: #8A4D00; }
 .pg-panel { background: #FFFFFF; border-color: #E4DCCB; box-shadow: 0 18px 60px rgba(70, 55, 20, .2); }
 .pg-panel-head h2 { color: #26231E; }
 .hk-head { color: #8A8172; border-bottom-color: #E4DCCB; }
-table.hk .hk-n { color: #A79C86; } table.hk .hk-s { color: #8A8172; } table.hk .hk-t { color: #26231E; }
+table.hk .hk-n { color: var(--prc-dim); } table.hk .hk-s { color: #8A8172; } table.hk .hk-t { color: #26231E; }
 table.hk tr.hk-add { background: #E6F2E9; } table.hk tr.hk-del { background: #FBE6E1; }
 table.hk tr.hk-add .hk-s { color: #2F7D4F; } table.hk tr.hk-del .hk-s { color: #C2412D; }
 table.hk tr.hk-hit { box-shadow: inset 3px 0 #B7791F; background: #FFF1D6; }
@@ -90,7 +90,7 @@ table.hk tr.hk-gap .hk-t { color: #8A8172; }
 table.hk .hk-n a:hover { color: #B7791F; }
 table.hk .t-k { color: #1F5FBF; } table.hk .t-s { color: #8A4D00; } table.hk .t-n { color: #B7791F; }
 table.hk .t-c { color: #8A8172; } table.hk .t-f { color: #6B3FA0; }
-#scale .efoot a, #scale .list .c a, #scale .rc .cite a { color: #6E675C; text-decoration-color: #C9BEA6; }
+#scale .efoot a, #scale .list .c a, #scale .rc .cite a { color: var(--prc-dim); text-decoration: underline; }
 #scale .efoot a:hover, #scale .list .c a:hover, #scale .rc .cite a:hover, #scale .meta a:hover { color: #B7791F; }
 #scale .meta a { text-decoration-color: #C9BEA6; }
 #scale .pg-hit:hover { outline-color: #B7791F88; } #scale .pg-hit.pg-on { outline-color: #B7791F; }
