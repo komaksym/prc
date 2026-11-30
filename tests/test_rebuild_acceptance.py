@@ -10,9 +10,21 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "rebuild_acceptance.py"
+EXPECTED_OUTPUTS = (
+    "map.json",
+    "board.json",
+    "page.html",
+    "video.mp4",
+    "infographic.png",
+    "comment.md",
+    "run.json",
+)
 
 
-def test_rebuild_records_current_outputs_with_relative_cli_and_wheel(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing", [None, *EXPECTED_OUTPUTS])
+def test_rebuild_records_current_outputs_with_relative_cli_and_wheel(
+    tmp_path: Path, missing: str | None
+) -> None:
     case = tmp_path / "acceptance" / "demo"
     case.mkdir(parents=True)
     work = tmp_path / "work"
@@ -37,8 +49,8 @@ def test_rebuild_records_current_outputs_with_relative_cli_and_wheel(tmp_path: P
         "if sys.argv[1] == 'explain':\n"
         "    out = Path(sys.argv[sys.argv.index('--out') + 1])\n"
         "    out.mkdir(parents=True)\n"
-        "    (out / 'map.html').write_text('current render')\n"
-        "    (out / 'card.png').write_bytes(b'new card')\n"
+        "    for name in ['map.json','board.json','page.html','video.mp4','infographic.png','comment.md','run.json']:\n"
+        f"        if name != {missing!r}: (out / name).write_text('current output')\n"
         "    print(json.dumps({'out': str(out)}))\n"
         "else:\n"
         "    (Path(sys.argv[2]) / 'listening.json').write_text('{\"passed\": true}')\n"
@@ -66,6 +78,10 @@ def test_rebuild_records_current_outputs_with_relative_cli_and_wheel(tmp_path: P
         capture_output=True,
         text=True,
     )
+    if missing:
+        assert done.returncode != 0
+        assert missing in done.stderr
+        return
     assert done.returncode == 0, done.stderr
     identity = json.loads((case / "render-identity.json").read_text())
     assert identity["command"][0] == str(prc)
@@ -73,15 +89,18 @@ def test_rebuild_records_current_outputs_with_relative_cli_and_wheel(tmp_path: P
     assert identity["proof"] == str(wheel.parent.parent)
     assert identity["completed_at"] > identity["started_at"]
     assert identity["prc_commit"] == "current-commit"
-    assert "infographic.png" not in identity["output_hashes"]
-    for name in ("map.html", "listening.json", "card.png"):
+    assert "map.html" not in identity["output_hashes"]
+    assert "card.png" not in identity["output_hashes"]
+    for name in ("page.html", "listening.json", "video.mp4", "infographic.png"):
         assert (
             identity["output_hashes"][name] == hashlib.sha256((out / name).read_bytes()).hexdigest()
         )
     assert (case.parent / "before-previous/demo/output/map.html").read_text() == "previous render"
 
 
-@pytest.mark.parametrize("mode", ["missing-candidates", "failed-render", "success"])
+@pytest.mark.parametrize(
+    "mode", ["missing-candidates", "failed-render", "incomplete-output", "success"]
+)
 def test_rebuild_resolves_and_preserves_previous_output(tmp_path: Path, mode: str) -> None:
     case = tmp_path / "acceptance" / "case"
     case.mkdir(parents=True)
@@ -112,7 +131,9 @@ def test_rebuild_resolves_and_preserves_previous_output(tmp_path: Path, mode: st
         "if sys.argv[1] == 'explain':\n"
         "    out = Path('output')\n"
         "    out.mkdir(exist_ok=True)\n"
-        "    (out / 'map.json').write_text('new')\n"
+        f"    for name in {EXPECTED_OUTPUTS!r}:\n"
+        f"        if not ({mode == 'incomplete-output'} and name == 'page.html'):\n"
+        "            (out / name).write_text('new')\n"
         f"    sys.exit(2) if {mode == 'failed-render'} else None\n"
         '    print(\'{"out": "output"}\')\n'
     )
@@ -183,6 +204,7 @@ def test_rebuild_replaces_both_infographic_flag_forms(tmp_path: Path) -> None:
         "from pathlib import Path\n"
         "if sys.argv[1] == 'explain':\n"
         "    Path('output').mkdir()\n"
+        f"    for name in {EXPECTED_OUTPUTS!r}: (Path('output') / name).touch()\n"
         "    (Path('output') / 'argv').write_text('\\n'.join(sys.argv[1:]))\n"
         '    print(\'{"out": "output"}\')\n'
     )

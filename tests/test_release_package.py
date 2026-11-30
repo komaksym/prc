@@ -78,6 +78,54 @@ def test_release_cache_modes_and_failed_attempt_evidence(tmp_path: Path, mode: s
     assert not (proof / "latest-success.txt").exists()
 
 
+@pytest.mark.parametrize("source, expected", [("value = 1\n", 17), ("import missing\n", 18)])
+def test_release_copy_preserves_lint_scope(tmp_path: Path, source: str, expected: int) -> None:
+    import os
+    import shutil
+
+    # verify-release.sh runs .venv/bin/python -m pytest without the venv on PATH,
+    # so look for ruff beside the interpreter that runs this test.
+    ruff = shutil.which("ruff", path=str(Path(sys.executable).parent))
+    assert ruff is not None
+    root = tmp_path / "project"
+    (root / "scripts").mkdir(parents=True)
+    script = root / "scripts/verify-release.sh"
+    script.write_bytes((ROOT / "scripts/verify-release.sh").read_bytes())
+    shutil.copyfile(ROOT / "scripts/check-hygiene.sh", root / "scripts/check-hygiene.sh")
+    (root / ".gitignore").write_text("artifacts/\n")
+    (root / "source.py").write_text(source)
+    (root / "docs/media/artifacts").mkdir(parents=True)
+    (root / "docs/media/artifacts/experiment.py").write_text("import unused\n")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    uv = commands / "uv"
+    uv.write_text(
+        f"#!{sys.executable}\n"
+        "import subprocess, sys\n"
+        f"result = subprocess.run([{ruff!r}, 'check', '.'])\n"
+        "sys.exit(17 if result.returncode == 0 else 18)\n"
+    )
+    uv.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(script)],
+        env={**os.environ, "PATH": f"{commands}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+    proof = root / "artifacts/release/verify"
+    log = next(proof.glob("run-*/sync.log"))
+    assert result.returncode == expected, log.read_text()
+    if expected == 17:
+        assert "All checks passed" in log.read_text()
+    else:
+        assert "source.py" in log.read_text()
+    checkout = Path((log.parent / "checkout.txt").read_text().strip())
+    assert (checkout / "docs/media/artifacts/experiment.py").is_file()
+    assert "experiment.py" not in log.read_text()
+
+
 def test_generated_eval_audio_stays_out_of_git(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     (tmp_path / ".gitignore").write_bytes((ROOT / ".gitignore").read_bytes())
@@ -188,10 +236,9 @@ def test_source_archive_contains_only_release_files(tmp_path: Path) -> None:
     assert {
         "src/prc/explainer/assets/engine.js",
         "src/prc/explainer/assets/engine.css",
-        "src/prc/explainer/assets/doc.css",
+        "src/prc/explainer/assets/page.js",
+        "src/prc/explainer/assets/page.css",
         "src/prc/explainer/assets/BOARD.md",
         "src/prc/presentation/assets/card.html",
-        "src/prc/presentation/map_assets/map.js",
-        "src/prc/presentation/map_assets/map.css",
         "src/prc/skill/SKILL.md",
     } <= paths

@@ -21,6 +21,7 @@ from prc.explainer.timing import at as cue_at
 from prc.explainer.voice import KokoroBackend, NoneBackend, available, estimate_seconds, select
 from prc.model import PrRef
 from prc.pipeline import explain_slug
+from prc.tones import key_script
 
 DATA = Path(__file__).resolve().parent / "data" / "explainer"
 
@@ -30,7 +31,7 @@ def test_diff_notes_stay_clear_of_code_during_row_reveal(tmp_path: Path) -> None
     assets = files("prc.explainer") / "assets"
     with playwright.sync_playwright() as driver, driver.chromium.launch(headless=True) as browser:
         page = browser.new_page(viewport={"width": 1920, "height": 1080})
-        page.set_content('<div id="root"></div>')
+        page.set_content('<div id="root"></div>' + key_script())
         page.add_style_tag(content=(assets / "engine.css").read_text())
         page.add_script_tag(content=(assets / "engine.js").read_text())
         page.evaluate("""() => {
@@ -47,7 +48,7 @@ def test_diff_notes_stay_clear_of_code_during_row_reveal(tmp_path: Path) -> None
                 }],
             }, 0);
         }""")
-        page.evaluate("seek(2.2)")
+        page.evaluate("seek(1.8)")
         page.screenshot(path=str(tmp_path / "notes-revealing.png"))
         inline = page.get_by_text("Inline note", exact=True)
         moved = page.locator(".dnote[data-moved]")
@@ -229,6 +230,9 @@ def test_hostile_text_cannot_break_the_page(tmp_path: Path) -> None:
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         pytest.skip("ffmpeg/ffprobe not on PATH")
 
+    m = json.loads((DATA / "maps" / "pr12.json").read_text())
+    code = next(f for f in m["files"] if f["path"].startswith("src/"))
+    line = next(ln for h in code["hunks"] for ln in h["lines"] if ln["op"] == "+" and ln["text"])
     board: dict[str, Any] = {
         "name": "hostile",
         "scenes": [
@@ -236,6 +240,7 @@ def test_hostile_text_cannot_break_the_page(tmp_path: Path) -> None:
                 "type": "title",
                 "kicker": "Open pull request",
                 "say": ['A title with a quote " and </script> inside.'],
+                "cite": [{"line": f"{code['path']}:{line['new']}", "match": line["text"].strip()}],
             },
             {
                 "type": "outro",
@@ -258,8 +263,8 @@ def test_hostile_text_cannot_break_the_page(tmp_path: Path) -> None:
 
     assert rendered.duration > 0
     html = (out / "player.html").read_text()
-    assert html.count("</script>") == 2, "only the two real script tags may close"
-    assert "</script>" not in html.replace("</script>", "", 2).replace("<\\/script>", "")
+    assert html.count("</script>") == 3, "only the board, key and engine script tags may close"
+    assert "</script>" not in html.replace("</script>", "", 3).replace("<\\/script>", "")
 
 
 def _write(board: dict[str, Any], tmp_path: Path) -> Path:
@@ -298,3 +303,34 @@ def test_phrase_cues_keep_narration_order() -> None:
                 assert sent["start"] <= c["t"] <= sent["start"] + sent["dur"], (s["i"], c["at"])
 
     assert order, "mdp17b must have phrase cues to compare"
+
+
+def test_render_board_checks_screens_against_the_given_evidence_dir(tmp_path: Path) -> None:
+    board = json.loads((DATA / "boards" / "mdp12.json").read_text())
+    board["scenes"].insert(
+        1,
+        {
+            "type": "screens",
+            "say": ["One view."],
+            "images": [{"path": "evidence/view.png", "label": "A view"}],
+            "caption": "One view",
+            "source_url": "https://github.com/komaksym/linkedin-mdp/pull/12",
+        },
+    )
+    beside = tmp_path / "map"
+    beside.mkdir()
+    map_path = beside / "map.json"
+    shutil.copy(DATA / "maps" / "pr12.json", map_path)
+    (beside / "evidence.json").write_text(json.dumps({"shots": [{"path": "evidence/view.png"}]}))
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    (prepared / "evidence.json").write_text(json.dumps({"shots": [{"path": "evidence/other.png"}]}))
+
+    with pytest.raises(SystemExit, match="'evidence/view.png' is not in evidence.json"):
+        render.render_board(
+            _write(board, tmp_path),
+            map_path,
+            tmp_path / "out",
+            NoneBackend(),
+            evidence_dir=prepared,
+        )

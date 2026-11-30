@@ -14,10 +14,33 @@ import pytest
 
 from prc.explainer import listen
 from prc.explainer.listen import ListenError, check_tokens, find_engine
+from prc.explainer.speech import code_tokens
 from prc.explainer.voice import Backend, VoiceError, available
 
 SHOP_BOARD = Path(__file__).resolve().parent / "data" / "boards" / "shop.json"
-SHOP_INFOGRAPHIC = Path(__file__).resolve().parent / "data" / "infographic" / "shop-brief.png"
+
+
+@pytest.mark.parametrize(
+    ("narration", "spoken", "paused_index", "at"),
+    [
+        ("Use ErrNotExist twice: ErrNotExist.", "error not exist error not exist", 4, 3),
+        ("Use WELCOME10.", "welcome ten", 1, 0),
+        ("Use next_episode.py.", "next episode dot p y", 3, 0),
+    ],
+)
+def test_identifier_gaps_check_spoken_occurrences(
+    narration: str, spoken: str, paused_index: int, at: int
+) -> None:
+    board = {"scenes": [{"say": [narration]}]}
+    words = []
+    for i, word in enumerate(spoken.split()):
+        start = i * 0.1 + (0.3 if i >= paused_index else 0.0)
+        words.append({"word": word, "start": start, "end": start + 0.08})
+    assert all(check.ok for check in check_tokens(board, spoken))
+    expected = code_tokens(narration)[-1]
+    assert listen.check_identifier_gaps(board, words) == [
+        {"token": expected, "gap": 0.32, "at": at}
+    ]
 
 
 def test_offline_whisper_needs_a_local_checkpoint(
@@ -252,10 +275,16 @@ def test_explain_then_listen_hears_every_code_name(tmp_path: Path) -> None:
     )
     board_path = tmp_path / "board.json"
     board_path.write_text(json.dumps(board))
+    from test_e2e_infographic import brief_without_infographic, render_brief_png
+
+    seed = brief_without_infographic(tmp_path, board_path)
+    drawn = render_brief_png(
+        json.loads((seed / "infographic" / "brief.json").read_text()), tmp_path / "drawn.png"
+    )
     out = tmp_path / "out"
     explain = ["explain", "--source", "fixture:shop", "--store", str(tmp_path / "store")]
     explain += ["--board", str(board_path), "--voice", "kokoro", "--out", str(out)]
-    explain += ["--infographic", str(SHOP_INFOGRAPHIC)]
+    explain += ["--infographic", str(drawn)]
     assert main(explain) == 0
     (folder,) = [p for p in out.iterdir() if (p / "narration.wav").is_file()]
 
