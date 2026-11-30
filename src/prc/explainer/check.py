@@ -795,17 +795,25 @@ class Checker:
             self.fail(f"scene {i}: the step {k} cue moves no lines")
         return rows
 
-    def line(self, ref: str, match: str) -> str | None:
-        """`path:N` is a head line; `path:-N` is base line N, which the PR removed."""
-        self.receipts += 1
-        path, n = ref.rsplit(":", 1)
-        removed = n.startswith("-")
-        got = self.gone.get((path, -int(n))) if removed else self.head.get((path, int(n)))
-        needle = match.strip("…").strip()
+    def line(self, ref: str, match: str | None = None) -> str | None:
+        """Check a source link, and count it as a receipt when it claims matching text."""
+        if match is not None:
+            self.receipts += 1
+        try:
+            path, n = ref.rsplit(":", 1) if isinstance(ref, str) else ("", "")
+            number = int(n)
+        except ValueError:
+            self.fail(f"{ref!r}: expected a source line as path:N or path:-N")
+            return None
+        removed = number < 0
+        got = self.gone.get((path, -number)) if removed else self.head.get((path, number))
 
         if got is None:
             self.fail(f"{ref}: not a {'removed' if removed else 'head'} line of the diff")
             return None
+        if match is None:
+            return None
+        needle = match.strip("…").strip()
         if needle not in got:
             self.fail(f"{ref}: {needle!r} is not on that line ({got.strip()[:90]!r})")
             return None
@@ -816,7 +824,7 @@ class Checker:
                 )
             return "code"
 
-        self.touch_line(path, int(n))
+        self.touch_line(path, number)
         return "test" if self.kinds.get(path) == "test" else "code"
 
     def symbol(self, sid: str, status: str | None = None) -> str | None:
@@ -1100,6 +1108,8 @@ def verify_board(
             ]
             for g in s["groups"]:
                 for it in g["items"] + ([{"text": g["ground"]}] if "ground" in g else []):
+                    if "line" in it:
+                        ck.line(it["line"])
                     word = it.get("ground", it["text"])
                     ck.receipts += 1
                     if not any(word in text for text in cited):
