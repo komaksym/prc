@@ -83,7 +83,9 @@ def test_release_copy_preserves_lint_scope(tmp_path: Path, source: str, expected
     import os
     import shutil
 
-    ruff = shutil.which("ruff")
+    # verify-release.sh runs .venv/bin/python -m pytest without the venv on PATH,
+    # so look for ruff beside the interpreter that runs this test.
+    ruff = shutil.which("ruff", path=str(Path(sys.executable).parent))
     assert ruff is not None
     root = tmp_path / "project"
     (root / "scripts").mkdir(parents=True)
