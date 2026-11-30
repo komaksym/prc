@@ -30,9 +30,11 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from prc.presentation.urlpolicy import github_blob_url
+
 ROOT = Path(__file__).resolve().parents[1]
 PROOF = ROOT / "artifacts/v3-proof/pr22"
-GITHUB = re.compile(r"^https://github\.com/[^/]+/[^/]+/pull/\d+/files#diff-[0-9a-f]{64}[LR]\d+$")
+GITHUB = re.compile(r"^https://github\.com/[^/]+/[^/]+/blob/[0-9a-f]{40}/\S+#L\d+$")
 VISIBLE_ROWS = (
     "Array.prototype.filter.call(document.querySelectorAll('#scale .drow:not(.gap), #scale .item'),"
     " function (e) { return parseFloat(getComputedStyle(e).opacity) > 0.5; }).length"
@@ -197,8 +199,8 @@ def main() -> int:
         board = b.js("window.PRC.board")
         targets = b.js("window.PRC.targets")
         scenes = board["scenes"]
-        owner, number = json.loads((page.parent / "map.json").read_text())["pr"].split("#")
-        pr_url = f"https://github.com/{owner}/pull/{number}"
+        captured = json.loads((page.parent / "map.json").read_text())
+        owner = captured["pr"].split("#")[0]
         if len(scenes) < 2:
             raise Fail(f"only {len(scenes)} scene(s)")
         text = b.js("document.body.innerText")
@@ -263,8 +265,8 @@ def main() -> int:
                     cites = [it["cite"] for it in s["items"]]
                 path, n = cites[k].rsplit(":", 1)
                 line, removed = abs(int(n)), int(n) < 0
-            anchor = hashlib.sha256(path.encode()).hexdigest()
-            want = f"{pr_url}/files#diff-{anchor}{'L' if removed else 'R'}{line}"
+            sha = captured["base_sha"] if removed else captured["head_sha"]
+            want = f"{github_blob_url(owner, sha, path)}#L{line}"
             href = b.js("document.getElementById('panel-gh').href")
             if href != want or not GITHUB.match(href):
                 raise Fail(f"scene {i + 1} GitHub URL {href}, expected {want}")

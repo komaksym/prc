@@ -204,7 +204,10 @@ with sync_playwright() as driver:
     page.click(f'#strip button:nth-child({diff + 1})')
     page.locator('#scale .pg-hit').first.click()
     page.wait_for_selector('#panel:not([hidden])')
-    assert '/files#diff-' in (page.get_attribute('#panel-gh', 'href') or ''), 'hunk panel has no GitHub link'
+    captured = json.loads((folder / 'map.json').read_text())
+    href = page.get_attribute('#panel-gh', 'href') or ''
+    pinned = [f"/blob/{captured[key]}/" for key in ('head_sha', 'base_sha')]
+    assert any(part in href for part in pinned), f'hunk panel link {href!r} is not pinned to a captured commit'
     page.screenshot(path=str(screenshots / 'page-hunk.png'))
     page.click('#info-open')
     page.wait_for_function("document.querySelector('#info img').naturalWidth > 100")
