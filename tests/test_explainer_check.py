@@ -205,6 +205,28 @@ def tiny() -> tuple[dict[str, Any], dict[str, Any]]:
     return m, board
 
 
+def test_board_check_validates_group_box_source_lines(tmp_path: Path, capsys: Any) -> None:
+    from prc.cli import main
+
+    m, board = tiny()
+    path = m["files"][0]["path"]
+    box = scene(board, "groups")["groups"][0]["items"][0]
+    map_file = tmp_path / "map.json"
+    board_file = tmp_path / "board.json"
+    map_file.write_text(json.dumps(m))
+    args = ["board", "check", str(board_file), "--map", str(map_file)]
+
+    box["line"] = f"{path}:1"
+    board_file.write_text(json.dumps(board))
+    assert main(args) == 0
+
+    for ref in (f"{path}:999999", f"./{path}:1", f"{path}:-1", f"{path}:no-line"):
+        box["line"] = ref
+        board_file.write_text(json.dumps(board))
+        assert main(args) == 2, ref
+        assert ref in capsys.readouterr().err
+
+
 def cue(board: dict[str, Any], **fields: Any) -> dict[str, Any]:
     board["scenes"][0]["cues"].append({"at": [0, 0.2], **fields})
     return board
