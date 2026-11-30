@@ -25,9 +25,10 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from prc.explainer.check import shown_files
 from prc.explainer.evidence import copy_shots
 from prc.explainer.highlight import TOKEN_CLASSES, _git_reader, git_blob_size, paint_map
-from prc.explainer.preflight import cited_refs, line_coverage
+from prc.explainer.preflight import line_coverage
 from prc.explainer.themes import look
 from prc.explainer.units import Unit, units
 from prc.explainer.units import key as unit_key
@@ -657,7 +658,7 @@ def _system_view_coverage(
 ) -> str:
     """A System View shows no code lines by design, so it reports the changed files it cites."""
     changed = [str(f["path"]) for f in m.get("files", []) if "path" in f]
-    cited = {path for path, _ in cited_refs(board)}
+    cited = shown_files(board)
     for scene in board.get("scenes", []):
         if scene.get("type") == "groups":
             cited.update(path for path, _, _, _ in _refs(scene))
