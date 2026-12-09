@@ -1067,23 +1067,23 @@ def _span(line: list[OcrWord]) -> Box:
 
 
 def _icon_like(words: tuple[OcrWord, ...]) -> dict[int, IconKind]:
-    """Words alone on their text line ("lone"), or much taller than the nearest confident word
-    on it ("tall"). Other icon readings on the line do not count as neighbors."""
+    """Confident words alone on their text line ("lone"), or much taller than the nearest
+    confident word on it ("tall"). Low-confidence or punctuation-only readings are not neighbors."""
     found: dict[int, IconKind] = {}
-    for line in _text_lines(words):
+    confident = tuple(w for w in words if w.conf >= CONF_FLOOR and tokenize(w.text))
+    for line in _text_lines(confident):
         for word in line:
             box = word.box or (0, 0, 0, 0)
             rest = [w for w in line if w is not word and w.box]
             if not rest:
                 found[id(word)] = "lone"
                 continue
-            sure = [w for w in rest if w.conf >= CONF_FLOOR and tokenize(w.text)] or rest
 
             def gap(other: OcrWord, box: Box = box) -> int:
                 near = other.box or (0, 0, 0, 0)
                 return max(near[0] - (box[0] + box[2]), box[0] - (near[0] + near[2]), 0)
 
-            nearest = min(sure, key=gap).box or (0, 0, 0, 0)
+            nearest = min(rest, key=gap).box or (0, 0, 0, 0)
             if box[3] >= ICON_HEIGHT * nearest[3]:
                 found[id(word)] = "tall"
     return found
@@ -1233,10 +1233,9 @@ def _misread(
             for t in tokenize(w.text)
         ]
 
-    agree = sum(
-        1 for r in others if token not in at_place(r) and any(known(t) for t in at_place(r))
-    )
-    if len(others) >= 2 and agree * 2 > len(others):
+    present = [toks for r in others if (toks := at_place(r))]
+    agree = sum(1 for toks in present if token not in toks and any(known(t) for t in toks))
+    if len(present) >= 2 and agree * 2 > len(present):
         return True
     digit = _has_digit(token)
     if not digit and len(token) >= CLIPPED_PREFIX:
@@ -1290,6 +1289,25 @@ def _bullets(words: tuple[OcrWord, ...], known: Callable[[str], bool]) -> set[in
         ):
             found.add(id(dot))
     return found
+
+
+def _merged_words(
+    kept_reads: list[list[OcrWord]], known: Callable[[str], bool]
+) -> tuple[OcrWord, ...]:
+    """One consensus word per spatial box across reads, preferring known, confident readings."""
+    ranked = sorted(
+        (word for words in kept_reads for word in words if word.box is not None),
+        key=lambda word: (any(known(tok) for tok in tokenize(word.text)), word.conf),
+        reverse=True,
+    )
+    merged: list[OcrWord] = []
+    for word in ranked:
+        box = word.box
+        if box is not None and not any(
+            other.box is not None and _same_place(box, other.box) for other in merged
+        ):
+            merged.append(word)
+    return tuple(merged)
 
 
 def score_ocr(
@@ -1417,6 +1435,7 @@ def score_ocr(
             invented[tok] = confidences[tok]
     covered: list[list[str]] = []
     regions: list[list[str]] = []
+    kept_reads: list[list[OcrWord]] = []
     for idx, reading in enumerate(reads):
         kept = []
         pos = 0
@@ -1433,8 +1452,10 @@ def score_ocr(
             ):
                 kept.append(word)
             pos += len(toks)
+        kept_reads.append(kept)
         covered.append([tok for word in kept for tok in tokenize(word.text)])
         regions.extend(region_streams(tuple(kept)))
+    regions.extend(region_streams(_merged_words(kept_reads, known)))
     missing: list[tuple[str, tuple[str, ...]]] = []
     for line in br.lines:
         ltoks = tokenize(line.text)
