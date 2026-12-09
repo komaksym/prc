@@ -43,7 +43,7 @@ def cast_kind(kind: str) -> gate.RelationKind:
 @pytest.mark.parametrize("slug", SLUGS)
 def test_panels_drawn_candidates_pass_the_gate(slug: str) -> None:
     decision = gate.gate(PANELS / f"{slug}.png", panels_brief(slug))
-    assert decision.verdict == "pass", (decision.verdict, decision.invented)
+    assert decision.verdict == "pass", (decision.verdict, decision.missing, decision.invented)
 
 
 def test_colored_header_bars_need_the_ink_reads() -> None:
@@ -246,3 +246,75 @@ def test_panels_prompt_requires_plain_header_bars_and_glyph_free_icons() -> None
     assert "no letters, digits or digit-like shapes" in gate.prompt(brief)
     assert any("plain solid header bar" in rule for rule in gate.PANEL_RULES)
     assert any("digit-like shapes" in rule for rule in gate.PANEL_RULES)
+
+
+def test_gate_header_digit_misread_passes_when_present_reads_agree_and_others_skip() -> None:
+    brief = gate.InfographicBrief("t", (gate.BriefLine("panel", "1. BEFORE"),))
+    before = gate.OcrWord("BEFORE", 96.0, (224, 243, 148, 32))
+    misread = gate.OcrRead("0", (gate.OcrWord("4.", 73.0, (174, 243, 31, 32)), before))
+    agreed = tuple(
+        gate.OcrRead(str(mode), (gate.OcrWord("1.", 93.0, (174, 243, 31, 32)), before))
+        for mode in range(1, 4)
+    )
+    skipped = tuple(gate.OcrRead(str(mode), ()) for mode in range(4, 8))
+    assert gate.score_ocr((misread, *agreed, *skipped), brief).verdict == "pass"
+
+
+def test_gate_header_digit_misread_stays_invented_on_split_present_reads() -> None:
+    brief = gate.InfographicBrief("t", (gate.BriefLine("panel", "1. BEFORE"),))
+    before = gate.OcrWord("BEFORE", 96.0, (224, 243, 148, 32))
+    four = gate.OcrWord("4.", 73.0, (174, 243, 31, 32))
+    one = gate.OcrWord("1.", 93.0, (174, 243, 31, 32))
+    reads = (
+        gate.OcrRead("0", (four, before)),
+        gate.OcrRead("1", (four, before)),
+        gate.OcrRead("2", (one, before)),
+        *(gate.OcrRead(str(mode), ()) for mode in range(3, 8)),
+    )
+    decision = gate.score_ocr(reads, brief)
+    assert decision.verdict == "invented"
+    assert "4" in dict(decision.invented)
+
+
+def test_gate_lone_digit_icon_beside_punctuation_noise_passes() -> None:
+    brief = disclosure_brief()
+    base = line_read("Cart totals Infographic drawn by AI Words from PRC", "0").words
+    noisy = (
+        *base,
+        gate.OcrWord("&", 82.0, (186, 383, 206, 216)),
+        gate.OcrWord("j", 58.7, (187, 394, 3, 9)),
+        gate.OcrWord("4", 83.0, (531, 345, 95, 255)),
+        gate.OcrWord("&»", 27.0, (712, 390, 436, 209)),
+    )
+    reads = (gate.OcrRead("0", noisy), *(gate.OcrRead(str(m), base) for m in range(1, 4)))
+    assert gate.score_ocr(reads, brief).verdict == "pass"
+
+
+def test_gate_line_split_across_plain_and_ink_reads_passes() -> None:
+    brief = gate.InfographicBrief(
+        "t", (gate.BriefLine("item", "Declared oversize: zero chunks read"),)
+    )
+    declared = gate.OcrWord("Declared", 96.0, (1192, 683, 101, 23))
+    oversize = gate.OcrWord("oversize:", 96.0, (1302, 683, 101, 23))
+    broken = gate.OcrWord("overs'ze:", 75.0, (1302, 683, 101, 23))
+    zero = gate.OcrWord("zero", 96.0, (1412, 689, 47, 17))
+    chunks = gate.OcrWord("chunks", 97.0, (1467, 683, 77, 23))
+    read = gate.OcrWord("read", 97.0, (1553, 683, 49, 23))
+    plain = tuple(gate.OcrRead(f"p{m}", (declared, oversize, zero)) for m in range(3))
+    ink = tuple(gate.OcrRead(f"i{m}", (declared, broken, zero, chunks, read)) for m in range(3))
+    assert gate.score_ocr((*plain, *ink), brief).verdict == "pass"
+
+
+def test_gate_missing_middle_word_stays_missing_across_reads() -> None:
+    brief = gate.InfographicBrief(
+        "t", (gate.BriefLine("item", "Declared oversize: zero chunks read"),)
+    )
+    declared = gate.OcrWord("Declared", 96.0, (1192, 683, 101, 23))
+    zero = gate.OcrWord("zero", 96.0, (1412, 689, 47, 17))
+    chunks = gate.OcrWord("chunks", 97.0, (1467, 683, 77, 23))
+    read = gate.OcrWord("read", 97.0, (1553, 683, 49, 23))
+    plain = tuple(gate.OcrRead(f"p{m}", (declared, zero)) for m in range(3))
+    ink = tuple(gate.OcrRead(f"i{m}", (declared, zero, chunks, read)) for m in range(3))
+    decision = gate.score_ocr((*plain, *ink), brief)
+    assert decision.verdict == "missing"
+    assert "Declared oversize: zero chunks read" in dict(decision.missing)
