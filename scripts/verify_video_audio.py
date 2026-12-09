@@ -67,6 +67,14 @@ def measure_audio_loudness(
         capture_output=True,
         text=True,
     )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or f"exit status {proc.returncode}"
+        if "does not contain any stream" in proc.stderr:
+            raise RuntimeError(f"no audio stream detected in {video}; {FIX_GUIDANCE}\n{detail}")
+        raise RuntimeError(
+            f"ffmpeg failed while inspecting {video} (exit {proc.returncode}): {detail}"
+        )
+
     parsed = parse_volumedetect(proc.stderr)
     if parsed is None:
         raise RuntimeError(f"no audio stream detected in {video}; {FIX_GUIDANCE}")

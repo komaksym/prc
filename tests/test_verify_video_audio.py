@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -86,6 +87,47 @@ def test_rejects_video_without_audio_stream(tmp_path: Path) -> None:
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert FIX_GUIDANCE in result.stderr
+
+
+def test_rejects_corrupt_non_media_file(tmp_path: Path) -> None:
+    video = tmp_path / "corrupt.mp4"
+    video.write_bytes(b"not a valid mp4 file")
+
+    result = _run_verifier(video)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout == ""
+    assert "ffmpeg failed" in result.stderr
+
+
+def test_rejects_nonzero_ffmpeg_even_with_volumedetect_output(tmp_path: Path) -> None:
+    video = tmp_path / "truncated.mp4"
+    video.write_bytes(b"placeholder")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_ffmpeg = fake_bin / "ffmpeg"
+    fake_ffmpeg.write_text(
+        "#!/bin/sh\n"
+        "echo 'max_volume: -5.0 dB' >&2\n"
+        "echo 'mean_volume: -15.0 dB' >&2\n"
+        "echo 'Error while decoding stream' >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake_ffmpeg.chmod(0o755)
+
+    env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"}
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(video)],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout == ""
+    assert "ffmpeg failed" in result.stderr
+    assert "Error while decoding stream" in result.stderr
 
 
 def test_accepts_audible_aac_mp4(tmp_path: Path) -> None:
