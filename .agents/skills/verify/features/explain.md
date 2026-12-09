@@ -15,8 +15,10 @@ Run `scripts/verify_page.py --page <exact page.html> --shots <new proof director
 Require PASS for every scene, code hunk, previous/next, keyboard controls, narration, auto-advance, infographic, and coverage disclosure.
 Inspect the screenshots. Verify the output hashes in report.json before handoff.
 Probe the MP4 for 1920 by 1080, 30 fps, positive duration, and an audible stream.
+Run `scripts/verify_video_audio.py <exact video.mp4>` and require exit 0 (`max_volume_db > -50.0`); `ffprobe` stream presence alone passes silent `--voice none` AAC tracks.
 Run `prc listen <output directory>` and require the current Parakeet or fallback recognizer plus planted controls to pass.
 Inspect decoded video frames from the exact video.
+Before any human-facing video handoff, require an independent verifier to check the rendered artifact and audio receipt.
 
 Repeat stored-source generation with `--map` and the matching pinned `--git-dir`.
 Require `map_source: stored` and identical source revisions.
