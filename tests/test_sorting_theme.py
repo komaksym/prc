@@ -89,7 +89,14 @@ def _sorting_board() -> tuple[dict[str, Any], dict[str, Any]]:
                         "sub": "loader.py: typed error bin",
                         "col": 2,
                         "row": True,
-                        "items": [{"id": "i_err", "text": "ReadError"}],
+                        "items": [
+                            {
+                                "id": "i_err",
+                                "text": "ReadError",
+                                "kind": "slot",
+                                "label": "added by this PR",
+                            },
+                        ],
                     },
                 ],
                 "cite": [
@@ -99,8 +106,21 @@ def _sorting_board() -> tuple[dict[str, Any], dict[str, Any]]:
                 ],
                 "say": ["The loader checks each job and routes failures to the error bin."],
                 "cues": [
-                    {"at": "checks each job", "do": "arrow", "from": "g_pipe", "to": "g_gate"},
-                    {"at": "routes failures", "do": "arrow", "from": "g_gate", "to": "g_bin"},
+                    {
+                        "at": "checks each job",
+                        "do": "arrow",
+                        "from": "g_pipe",
+                        "to": "g_gate",
+                        "label": "checks init jobs",
+                    },
+                    {
+                        "at": "routes failures",
+                        "do": "arrow",
+                        "from": "g_gate",
+                        "to": "g_bin",
+                        "label": "returns one type",
+                    },
+                    {"at": "error bin", "do": "fill", "ids": ["i_err"]},
                 ],
             },
         ],
@@ -244,3 +264,123 @@ def test_sorting_look_recorded_in_board_json_roundtrip(tmp_path: Path) -> None:
     )
     assert rendered.duration > 0
     assert "--prc-look: sorting" in (tmp_path / "out" / "player.html").read_text()
+
+
+def test_sorting_kinetic_motion_and_label_clearance_are_seek_safe(tmp_path: Path) -> None:
+    """Verify draw-on, spotlight, 3-token stream, port pulse, emblem spin, bin drop, and label clearance."""
+    from playwright.sync_api import sync_playwright
+
+    from prc.explainer.check import verify_board
+    from prc.explainer.render import render
+    from prc.explainer.voice import NoneBackend
+
+    m, board = _sorting_board()
+    facts = verify_board(board, m)
+    render(board, m, facts, tmp_path, NoneBackend(), None, keys_only=True, look_name="sorting")
+
+    scene1 = board["scenes"][1]
+    start = float(scene1["start"])
+    cues = scene1["cues"]
+    arrow_t = float(cues[0]["t"])
+    fill_t = float(cues[2]["t"])
+    t_draw_a = start + 0.35
+    t_draw_b = start + 0.55
+    t_active_a = arrow_t + 0.6
+    t_active_b = arrow_t + 0.9
+    t_drop_mid = fill_t + 0.18
+    t_drop_end = fill_t + 0.7
+
+    snapshot_js = """(t) => {
+        seek(t);
+        const nodes = [...document.querySelectorAll('.sort-node')].map(n => ({
+            shape: n.dataset.sortingShape,
+            active: n.dataset.sortingActive,
+            draw: n.dataset.sortingDraw,
+            opacity: n.getAttribute('opacity'),
+            transform: n.getAttribute('transform'),
+            haloOpacity: n.querySelector('.sort-halo')?.getAttribute('opacity') || null,
+            haloWidth: n.querySelector('.sort-halo')?.getAttribute('stroke-width') || null,
+            dashoffset: n.querySelector('.sort-rect,.sort-diamond,.sort-bin-body')?.getAttribute('stroke-dashoffset') || null,
+        }));
+        const tokens = [...document.querySelectorAll('[data-sorting-token="1"]')].map(e => ({
+            transform: e.getAttribute('transform'),
+            opacity: e.getAttribute('opacity'),
+        }));
+        const rings = [...document.querySelectorAll('[data-sorting-port-ring="1"]')].map(e => ({
+            r: e.getAttribute('r'),
+            opacity: e.getAttribute('opacity'),
+        }));
+        const flows = [...document.querySelectorAll('.sort-flow')].map(e => e.style.strokeDashoffset);
+        const emblems = [...document.querySelectorAll('.sort-emblem')].map(e => e.getAttribute('transform'));
+        const binPill = document.querySelector('[data-id="i_err"]');
+        const binSlot = binPill ? { transform: binPill.style.transform, opacity: binPill.style.opacity } : null;
+        return { nodes, tokens, rings, flows, emblems, binSlot };
+    }"""
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        page.goto((tmp_path / "player.html").as_uri())
+        page.wait_for_function("window.ready === true")
+
+        # 1. Draw-on stroke-dashoffset progresses smoothly over the first ~0.6s of the scene.
+        s_draw_a = page.evaluate(f"({snapshot_js})({t_draw_a})")
+        s_draw_b = page.evaluate(f"({snapshot_js})({t_draw_b})")
+        offsets_a = [float(n["dashoffset"] or 0) for n in s_draw_a["nodes"]]
+        offsets_b = [float(n["dashoffset"] or 0) for n in s_draw_b["nodes"]]
+        assert any(o > 0 for o in offsets_a), f"expected non-zero draw-on dashoffset at {t_draw_a}"
+        assert offsets_a != offsets_b, "draw-on dashoffset did not advance across t"
+
+        # 2. Active edges stream 3 tokens each, advance flow dashoffset, pulse port rings,
+        #    spotlight active nodes (halo + scale lift + dim non-active sibling), and rotate diamond emblem.
+        s_act_a = page.evaluate(f"({snapshot_js})({t_active_a})")
+        s_act_b = page.evaluate(f"({snapshot_js})({t_active_b})")
+        assert len(s_act_a["tokens"]) == 6, (
+            f"expected 3 tokens per edge (6 total), got {len(s_act_a['tokens'])}"
+        )
+        assert s_act_a["tokens"] != s_act_b["tokens"], "multi-token stream did not move"
+        assert s_act_a["flows"] != s_act_b["flows"], "edge flow dashoffset did not advance"
+        assert s_act_a["rings"] != s_act_b["rings"], "receiving port rings did not pulse"
+        assert s_act_a["emblems"] != s_act_b["emblems"], "diamond emblem did not rotate/pulse"
+
+        active_nodes = [n for n in s_act_a["nodes"] if n["active"] == "1"]
+        inactive_nodes = [n for n in s_act_a["nodes"] if n["active"] == "0"]
+        assert active_nodes and inactive_nodes, "expected active spotlight and dimmed sibling nodes"
+        assert any("scale(1.025" in (n["transform"] or "") for n in active_nodes)
+        assert any(float(n["haloOpacity"] or 0) > 0.1 for n in active_nodes)
+        assert all(float(n["opacity"] or 1) < 0.7 for n in inactive_nodes)
+
+        # 3. Cylinder/bin slot slides smoothly downward into place on fill.
+        s_drop_mid = page.evaluate(f"({snapshot_js})({t_drop_mid})")
+        s_drop_end = page.evaluate(f"({snapshot_js})({t_drop_end})")
+        assert s_drop_mid["binSlot"] != s_drop_end["binSlot"], "bin slot did not animate on fill"
+        assert "translateY(-" in (s_drop_mid["binSlot"]["transform"] or "")
+        assert "translateY(0px)" in (s_drop_end["binSlot"]["transform"] or "")
+
+        # 4. Reverse-seek reproduces identical DOM/SVG attributes.
+        s_act_a_again = page.evaluate(f"({snapshot_js})({t_active_a})")
+        s_draw_a_again = page.evaluate(f"({snapshot_js})({t_draw_a})")
+        assert s_act_a == s_act_a_again, "active motion state is not deterministic on reverse seek"
+        assert s_draw_a == s_draw_a_again, "draw-on state is not deterministic on reverse seek"
+
+        # 5. Edge-label pills clear adjacent group box borders.
+        overlaps = page.evaluate(
+            f"""(() => {{
+                seek({t_drop_end});
+                const grps = [...document.querySelectorAll('.grp')].filter(e => parseFloat(getComputedStyle(e).opacity) > 0.05)
+                    .map(e => ({{ id: e.dataset.id, r: e.getBoundingClientRect() }}));
+                const labels = [...document.querySelectorAll('.galabel')].filter(e => parseFloat(getComputedStyle(e).opacity) > 0.05)
+                    .map(e => ({{ text: e.textContent, r: e.getBoundingClientRect() }}));
+                const hits = [];
+                for (const l of labels) {{
+                    for (const g of grps) {{
+                        const ox = Math.min(l.r.right, g.r.right) - Math.max(l.r.left, g.r.left);
+                        const oy = Math.min(l.r.bottom, g.r.bottom) - Math.max(l.r.top, g.r.top);
+                        if (ox > 1 && oy > 1) hits.push({{ label: l.text, group: g.id, ox: Math.round(ox), oy: Math.round(oy) }});
+                    }}
+                }}
+                return hits;
+            }})()"""
+        )
+        assert overlaps == [], f"edge-label pills overlap group boxes: {overlaps}"
+        browser.close()
