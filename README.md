@@ -1,18 +1,92 @@
 # prc explain
 
-[Product and repository status](docs/mvp/STATUS.md) records verified behavior and unfinished release gates.
-
 `prc explain` turns a pull request and an agent-authored board into three local artifacts from one storyboard: a narrated video, a clickable page, and a gated infographic.
 
 Code rows come from the captured diff. Your coding agent writes the explanation.
 
-This is a release candidate. Release remains blocked by evaluation and human, license, and publishing gates.
+This is the v0.1.0 release candidate. It runs locally from Git and generates a narrated video, clickable page, and gated infographic on pull requests. See [product and repository status](docs/mvp/STATUS.md) for verified behavior and remaining release gates.
+
+## Install
+
+Install the CLI from GitHub with `uv`:
+
+```sh
+uv tool install git+https://github.com/komaksym/prc
+```
+
+Or run it directly without a global install:
+
+```sh
+uvx --from git+https://github.com/komaksym/prc prc --help
+```
+
+Do not install `prc` from PyPI. The `prc` name on PyPI belongs to another package until a final PyPI package name is published.
+
+The base package supports Python 3.12 and later, and requires `git` on `PATH`.
+Public GitHub PRs need no token. For private repositories or higher rate limits, set `GITHUB_TOKEN` in your environment.
+
+## Quickstart
+
+### Fast path without Kokoro (Python 3.12+)
+
+Use `--voice none` to run on Python 3.12 or later without PyTorch, spaCy, or Kokoro weights.
+
+1. Check which local tools are available:
+
+```sh
+prc doctor
+```
+
+2. Capture PR evidence (`map.json`) in silent mode with no video or voice dependencies:
+
+```sh
+prc explain --source https://github.com/komaksym/linkedin-mdp/pull/12 --voice none --out artifacts/explain
+```
+
+3. Install the coding-agent skill so your agent can author `board.json` and the infographic candidate:
+
+```sh
+prc skill install claude
+prc skill install codex
+```
+
+4. Render the checked board and gated infographic in silent mode:
+
+```sh
+prc explain --source https://github.com/komaksym/linkedin-mdp/pull/12 \
+  --board board.json --infographic candidate.png --voice none --out artifacts/explain
+```
+
+5. Or render the recorded System View flight test from a local checkout (see [swarm-deploy#116 flight test](docs/flight-tests/system-view-swarm-deploy-116/README.md)):
+
+```sh
+uv run --locked prc board check docs/flight-tests/system-view-swarm-deploy-116/board.json \
+  --map tests/data/trustworthiness/swarm-116/map.json
+uv run --locked prc explain --source 'github:swarm-deploy/swarm-deploy#116' \
+  --map tests/data/trustworthiness/swarm-116/map.json \
+  --board docs/flight-tests/system-view-swarm-deploy-116/board.json \
+  --infographic docs/flight-tests/system-view-swarm-deploy-116/infographic/infographic.png \
+  --voice none --out artifacts/system-view-swarm-deploy-116
+```
+
+Video and page rendering require the `video` extra, Chromium, `ffmpeg`, and `ffprobe`. Full board builds also require `tesseract` for the infographic gate.
+
+### Optional Kokoro voice setup (Python 3.12 only)
+
+Kokoro narration requires Python 3.12 (`<3.13`), PyTorch, spaCy, the `en_core_web_sm` model, and the eSpeak phonemizer runtime. First synthesis downloads `hexgrad/Kokoro-82M` from Hugging Face.
+
+From a local checkout, install the video, voice, and voice-model dependencies with Python 3.12:
+
+```sh
+uv sync --python 3.12 --extra video --extra voice --group voice-model
+uv run playwright install chromium
+uv run prc doctor
+```
+
+From a built wheel, install the `voice` extra on Python 3.12 and run `python -m spacy download en_core_web_sm` in the same environment.
+See [Voice choices and downloads](#voice-choices-and-downloads) for fallback order and eSpeak environment variables.
 
 ## Install from this checkout
-
-Python 3.12 is required for Kokoro. The base package supports Python 3.12 and later.
-Git is required to acquire PR code. Public GitHub PRs need no token.
-For private repositories or higher rate limits, set `GITHUB_TOKEN` in your environment.
 
 ```sh
 uv sync
@@ -214,22 +288,17 @@ Titles, subtitles, and notes can contain unchecked claims. A correct citation ca
 Review the narration against the code and inspect the rendered frames.
 `board coverage` identifies omitted changed files and symbols. Coverage is not proof that the story explains them correctly.
 
-## Map-only fallback
+## Boardless evidence capture
 
-Without a board, `explain` writes the map, comment draft, and run metadata.
-It attempts the card, but does not write a video or walkthrough.
+Without `--board`, `explain` writes the internal `map.json`, comment draft, and `run.json` without rendering a video or clickable page.
 Use `--voice none` to avoid voice backend selection for this mode.
 
-For a map that needs no video or voice dependencies, use the existing `map` command.
-
 ```sh
-uv run prc map --source fixture:shop
-uv run prc map --source https://github.com/komaksym/linkedin-mdp/pull/12
+uv run prc explain --source fixture:shop --voice none --out artifacts/explain
+uv run prc explain --source https://github.com/komaksym/linkedin-mdp/pull/12 --voice none --out artifacts/explain
 ```
 
-`map` writes `index.html` and `map.json` under `artifacts/maps/` and prints their paths.
-`explain` no longer writes `map.html` or `doc.html`. The walkthrough and the interactive map were removed; the clickable `page.html` replaces the walkthrough.
-That tour needs the video dependencies. It is separate from the board-based explainer.
+`explain` no longer writes `map.html` or `doc.html`. The walkthrough and interactive map were removed; the clickable `page.html` replaces the walkthrough.
 
 ## Voice choices and downloads
 

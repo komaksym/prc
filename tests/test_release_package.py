@@ -224,6 +224,7 @@ def test_source_archive_contains_only_release_files(tmp_path: Path) -> None:
         "PKG-INFO",
         "pyproject.toml",
         "README.md",
+        "LICENSE",
         "uv.lock",
         ".python-version",
         ".gitignore",
@@ -232,7 +233,7 @@ def test_source_archive_contains_only_release_files(tmp_path: Path) -> None:
         path for path in paths if path not in metadata and not path.startswith("src/prc/")
     }
     assert not unexpected, sorted(unexpected)[:20]
-    assert {"pyproject.toml", "README.md", "src/prc/cli.py"} <= paths
+    assert {"pyproject.toml", "README.md", "LICENSE", "src/prc/cli.py"} <= paths
     assert {
         "src/prc/explainer/assets/engine.js",
         "src/prc/explainer/assets/engine.css",
