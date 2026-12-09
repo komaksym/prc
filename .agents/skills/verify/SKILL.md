@@ -81,6 +81,8 @@ Never kill by process name. Keep `VERIFY_PROOF` and earlier release artifacts.
 
 `scripts/verify_page.py` requires the project environment, Vercel agent-browser, and cached Chromium.
 It exits nonzero when a visible control, code hunk, narration, or screenshot check fails.
+`scripts/verify_video_audio.py` requires `ffmpeg`.
+It prints a JSON loudness receipt on exit 0 and exits 1 when the audio stream is missing or `max_volume_db <= -50.0`.
 Full package checks remain `bash scripts/verify-release.sh`, with the selected browser cache environment.
 The verifier uses unique proof directories and rejects skipped tests.
 Use `/maintain-verification-skill` when commands, controls, or feature coverage change.
