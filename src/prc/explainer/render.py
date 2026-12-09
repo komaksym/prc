@@ -448,7 +448,9 @@ def render(
     git_dir: str | None = None,
     keys_only: bool = False,
     evidence_dir: Path | str | None = None,
+    look_name: str = "dark",
 ) -> Rendered:
+    theme = look(look_name)
     check_tools(need_video=not keys_only)
     out.mkdir(parents=True, exist_ok=True)
     (out / "audio").mkdir(exist_ok=True)
@@ -474,7 +476,7 @@ def render(
         else:
             silence(cursor, narration)
 
-    warnings = record(board, out, narration, cursor, look("dark"), keys_only=keys_only)
+    warnings = record(board, out, narration, cursor, theme, keys_only=keys_only)
     return Rendered(cursor, int(round(cursor * FPS)) + 1, warnings, log)
 
 
@@ -485,10 +487,11 @@ def render_board(
     backend: Backend,
     git_dir: str | None = None,
     evidence_dir: Path | str | None = None,
+    look_name: str = "dark",
 ) -> Rendered:
     """Check, fill and render a board file against a map file. Used by tests and the CLI."""
     board = json.loads(board_path.read_text())
     m = json.loads(map_path.read_text())
     folder = map_path.parent if evidence_dir is None else Path(evidence_dir)
     facts = verify_board(board, m, load_evidence(folder))
-    return render(board, m, facts, out, backend, git_dir, evidence_dir=folder)
+    return render(board, m, facts, out, backend, git_dir, evidence_dir=folder, look_name=look_name)

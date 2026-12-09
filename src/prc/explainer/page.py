@@ -811,7 +811,7 @@ def render_page(
     page = (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        f"<meta name='color-scheme' content='{theme.ink}'><meta name='referrer' content='no-referrer'>"
+        f"<meta name='color-scheme' content='{theme.color_scheme}'><meta name='referrer' content='no-referrer'>"
         "<link rel='icon' href='data:,'>"
         f"<title>{html.escape(str(m['title']).replace('`', ''))}</title><style>"
         + (ASSETS / "engine.css").read_text()

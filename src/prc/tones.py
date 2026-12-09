@@ -29,13 +29,25 @@ LIGHT: dict[str, str] = {
     "context": "#6E675C",
 }
 
+# 3Blue1Brown-inspired sorting palette on a pure black canvas.
+SORTING: dict[str, str] = {
+    "problem": "#FC6255",
+    "change": "#F0C65A",
+    "part": "#58C4DD",
+    "proof": "#83C167",
+    "context": "#9A9A9A",
+}
+
+INKS: dict[str, dict[str, str]] = {"light": LIGHT, "sorting": SORTING}
+
 
 def key_pairs(ink: str = "dark") -> list[tuple[str, str]]:
-    """Key word and color of each tone, in key order, for the dark or the light ink."""
-    if ink not in ("dark", "light"):
-        raise ValueError(f"ink {ink!r} is not dark or light")
+    """Key word and color of each tone, in key order, for the chosen ink set."""
+    if ink != "dark" and ink not in INKS:
+        raise ValueError(f"ink {ink!r} is not dark, light, or sorting")
+    palette = INKS.get(ink)
     return [
-        (word, LIGHT[tone] if ink == "light" else color)
+        (word, palette[tone] if palette is not None else color)
         for tone, (word, _, color, _) in TONES.items()
     ]
 

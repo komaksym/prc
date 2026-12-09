@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from prc.controller import fixture_suite
+from prc.explainer.themes import LOOKS
 from prc.fixture_source import FIXTURE_EPOCH
 from prc.github_source import GitHubSource
 from prc.identity import to_jsonable
@@ -135,6 +136,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "kokoro", "say", "none"],
         help="narration backend; auto is the first one that works",
     )
+    explain.add_argument(
+        "--look",
+        default="dark",
+        choices=tuple(LOOKS),
+        help="visual look for the video and page (default: dark)",
+    )
     explain.add_argument("--out", type=Path, default=Path("artifacts/explain"))
     explain.add_argument(
         "--infographic",
@@ -172,6 +179,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="git dir for exact highlight colors (default: from --source, else hunk text)",
+    )
+    board_cmds["preview"].add_argument(
+        "--look",
+        default="dark",
+        choices=tuple(LOOKS),
+        help="visual look for the preview stills (default: dark)",
     )
 
     skill = sub.add_parser("skill", help="install the board-writer skill for your agent")
@@ -301,6 +314,7 @@ def _main(argv: list[str] | None = None) -> int:
                 voice=args.voice,
                 git_dir=str(args.git_dir) if args.git_dir else None,
                 infographics=cands,
+                look_name=args.look,
             )
         except ExplainCheckError as error:
             print(str(error), file=sys.stderr)
@@ -432,6 +446,7 @@ def _main(argv: list[str] | None = None) -> int:
                     NoneBackend(),
                     git_dir,
                     keys_only=True,
+                    look_name=args.look,
                 )
             except explain_render.RenderError as error:
                 raise SystemExit(f"prc board preview: {error}") from error

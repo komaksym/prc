@@ -558,6 +558,7 @@ def run_explain(
     voice: str = "auto",
     git_dir: str | None = None,
     infographics: Sequence[Path] = (),
+    look_name: str = "dark",
 ) -> ExplainResult:
     used, live_dict, change_map, repo = load_map_dict(source, ref, clock, policy, map_path)
     map_source = "stored" if map_path is not None else "live"
@@ -630,6 +631,7 @@ def run_explain(
                 evidence_dir=map_path.parent
                 if evidence is not None and map_path is not None
                 else None,
+                look_name=look_name,
             )
             board_out = out_dir / "board.json"
             (work / "board.json").write_text(json.dumps(board, indent=2, sort_keys=True))
@@ -683,6 +685,7 @@ def run_explain(
                 has_video=True,
                 infographic=graphic_bytes,
                 git_dir=git_dir if git_dir is not None else (str(repo) if repo.exists() else None),
+                look_name=look_name,
             )
             page_out = out_dir / "page.html"
 
@@ -705,6 +708,7 @@ def run_explain(
             "board": str(board_path) if board_path else None,
             "check": check_detail,
             "voice": backend.name,
+            "look": look_name,
             "estimate_seconds": round(estimate, 2),
             "predicted_seconds": round(predicted, 2),
             "duration_seconds": round(duration, 2),
