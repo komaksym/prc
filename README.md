@@ -4,7 +4,7 @@
 
 Code rows come from the captured diff. Your coding agent writes the explanation.
 
-This is the v0.1.0 release candidate. It runs locally from Git and generates the map, clickable page, explainer video, and gated infographic on pull requests. See [product and repository status](docs/mvp/STATUS.md) for verified behavior and remaining release gates.
+This is the v0.1.0 release candidate. It runs locally from Git and generates a narrated video, clickable page, and gated infographic on pull requests. See [product and repository status](docs/mvp/STATUS.md) for verified behavior and remaining release gates.
 
 ## Install
 
@@ -37,26 +37,39 @@ Use `--voice none` to run on Python 3.12 or later without PyTorch, spaCy, or Kok
 prc doctor
 ```
 
-2. Build a pull request map with no video or voice dependencies:
+2. Capture PR evidence (`map.json`) in silent mode with no video or voice dependencies:
 
 ```sh
-prc map --source https://github.com/komaksym/linkedin-mdp/pull/12
+prc explain --source https://github.com/komaksym/linkedin-mdp/pull/12 --voice none --out artifacts/explain
 ```
 
-3. Acquire a pull request map for `explain` in silent mode:
-
-```sh
-prc explain --source https://github.com/komaksym/linkedin-mdp/pull/12 --voice none
-```
-
-4. Install the coding-agent skill so your agent can author `board.json` and the infographic candidate:
+3. Install the coding-agent skill so your agent can author `board.json` and the infographic candidate:
 
 ```sh
 prc skill install claude
 prc skill install codex
 ```
 
-Video and card rendering require the `video` extra, Chromium, `ffmpeg`, and `ffprobe`. Full board builds also require `tesseract` for the infographic gate.
+4. Render the checked board and gated infographic in silent mode:
+
+```sh
+prc explain --source https://github.com/komaksym/linkedin-mdp/pull/12 \
+  --board board.json --infographic candidate.png --voice none --out artifacts/explain
+```
+
+5. Or render the recorded System View flight test from a local checkout (see [swarm-deploy#116 flight test](docs/flight-tests/system-view-swarm-deploy-116/README.md)):
+
+```sh
+uv run --locked prc board check docs/flight-tests/system-view-swarm-deploy-116/board.json \
+  --map tests/data/trustworthiness/swarm-116/map.json
+uv run --locked prc explain --source 'github:swarm-deploy/swarm-deploy#116' \
+  --map tests/data/trustworthiness/swarm-116/map.json \
+  --board docs/flight-tests/system-view-swarm-deploy-116/board.json \
+  --infographic docs/flight-tests/system-view-swarm-deploy-116/infographic/infographic.png \
+  --voice none --out artifacts/system-view-swarm-deploy-116
+```
+
+Video and page rendering require the `video` extra, Chromium, `ffmpeg`, and `ffprobe`. Full board builds also require `tesseract` for the infographic gate.
 
 ### Optional Kokoro voice setup (Python 3.12 only)
 
@@ -275,22 +288,17 @@ Titles, subtitles, and notes can contain unchecked claims. A correct citation ca
 Review the narration against the code and inspect the rendered frames.
 `board coverage` identifies omitted changed files and symbols. Coverage is not proof that the story explains them correctly.
 
-## Map-only fallback
+## Boardless evidence capture
 
-Without a board, `explain` writes the map, comment draft, and run metadata.
-It attempts the card, but does not write a video or walkthrough.
+Without `--board`, `explain` writes the internal `map.json`, comment draft, and `run.json` without rendering a video or clickable page.
 Use `--voice none` to avoid voice backend selection for this mode.
 
-For a map that needs no video or voice dependencies, use the existing `map` command.
-
 ```sh
-uv run prc map --source fixture:shop
-uv run prc map --source https://github.com/komaksym/linkedin-mdp/pull/12
+uv run prc explain --source fixture:shop --voice none --out artifacts/explain
+uv run prc explain --source https://github.com/komaksym/linkedin-mdp/pull/12 --voice none --out artifacts/explain
 ```
 
-`map` writes `index.html` and `map.json` under `artifacts/maps/` and prints their paths.
-`explain` no longer writes `map.html` or `doc.html`. The walkthrough and the interactive map were removed; the clickable `page.html` replaces the walkthrough.
-That tour needs the video dependencies. It is separate from the board-based explainer.
+`explain` no longer writes `map.html` or `doc.html`. The walkthrough and interactive map were removed; the clickable `page.html` replaces the walkthrough.
 
 ## Voice choices and downloads
 
