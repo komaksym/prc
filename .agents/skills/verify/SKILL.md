@@ -67,6 +67,7 @@ Require `flat` after passing word checks when no relations exist.
 The geometric gate proves connecting ink only. Inspect direction, arrowheads, endpoints, dashes, and extra connectors in the screenshot.
 Icons can appear elsewhere on the canvas, away from numerical fact lines and other lines that contain numbers.
 Read recognizer and planted-control verdicts from the current output's `listening.json`.
+For explainer videos, keep the passing `vision_review.py` record (`verdict: "pass"` after `vision_review.py shoot`, per-shot `note` entries, and `vision_review.py finish`) plus the separate human-lens editorial reviewer pass confirming distinct visual metaphors (rejecting reskinned box-and-arrow slop), 60-second first-time comprehension, narration-to-visual sync, and zero distracting polish defects.
 Keep human pacing, tone, and acceptance pending until the user supplies evidence.
 
 ## Cleanup
@@ -83,6 +84,8 @@ Never kill by process name. Keep `VERIFY_PROOF` and earlier release artifacts.
 It exits nonzero when a visible control, code hunk, narration, or screenshot check fails.
 `scripts/verify_video_audio.py` requires `ffmpeg`.
 It prints a JSON loudness receipt on exit 0 and exits 1 when the audio stream is missing or `max_volume_db <= -50.0`.
+`python3 /Users/koval/.codex/hooks/vision_review.py` (`vision_review.py shoot <video.mp4>`, `note`, `vision_review.py finish`) captures transition strips and content frames and writes a passing review record (`verdict: "pass"`).
+Pair it with a separate human-lens editorial reviewer pass (distinct from mechanical QA) before any explainer video handoff to reject reskinned box-and-arrow slop or illegible visual metaphors.
 Full package checks remain `bash scripts/verify-release.sh`, with the selected browser cache environment.
 The verifier uses unique proof directories and rejects skipped tests.
 Use `/maintain-verification-skill` when commands, controls, or feature coverage change.

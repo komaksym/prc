@@ -19,6 +19,8 @@ Run `scripts/verify_video_audio.py <exact video.mp4>` and require exit 0 (`max_v
 Run `prc listen <output directory>` and require the current Parakeet or fallback recognizer plus planted controls to pass.
 Inspect decoded video frames from the exact video.
 Before any human-facing video handoff, require an independent verifier to check the rendered artifact and audio receipt.
+Run `python3 /Users/koval/.codex/hooks/vision_review.py shoot <exact video.mp4>`, inspect every transition strip and content frame, record a `vision_review.py note` per shot, and pass `vision_review.py finish` (`verdict: "pass"`).
+Run a separate human-lens editorial reviewer pass (distinct from mechanical QA) that rejects reskinned box-and-arrow slop or illegible visual metaphors and checks: (a) visual metaphor variety (distinct visual forms rather than all same-shaped boxes with text), (b) first-time reader comprehension in 60 seconds, (c) narration-to-visual sync, and (d) zero distracting polish defects.
 
 Repeat stored-source generation with `--map` and the matching pinned `--git-dir`.
 Require `map_source: stored` and identical source revisions.

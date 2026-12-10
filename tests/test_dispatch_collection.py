@@ -25,3 +25,14 @@ def test_transition_row_is_present() -> None:
         "opens to its full height before its text shows",
     ):
         assert marker in text, f"AGENTS.md rule table must name {marker}"
+
+
+def test_editorial_review_gate_row_is_present() -> None:
+    """2026-12-10: blueprint/kinetic looks shipped without vision_review.py or editorial review."""
+    text = _agents_text()
+    for marker in (
+        "vision_review.py",
+        "human-lens editorial reviewer",
+        "tests/test_editorial_review_gate.py",
+    ):
+        assert marker in text, f"AGENTS.md rule table must name {marker}"
