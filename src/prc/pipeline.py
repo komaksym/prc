@@ -20,6 +20,7 @@ from prc.explainer import render as explain_render
 from prc.explainer.check import verify_board
 from prc.explainer.evidence import load_beside
 from prc.explainer.page import render_page as render_explain_page
+from prc.explainer.themes import DEFAULT_LOOK
 from prc.explainer.timing import estimate as estimate_seconds
 from prc.explainer.timing import predict as predict_seconds
 from prc.explainer.voice import Backend
@@ -558,7 +559,7 @@ def run_explain(
     voice: str = "auto",
     git_dir: str | None = None,
     infographics: Sequence[Path] = (),
-    look_name: str = "dark",
+    look_name: str = DEFAULT_LOOK,
 ) -> ExplainResult:
     used, live_dict, change_map, repo = load_map_dict(source, ref, clock, policy, map_path)
     map_source = "stored" if map_path is not None else "live"

@@ -556,10 +556,15 @@
           if (isSorting) {
             const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
             const grpList = Object.values(groups);
+            const gFlare = G => (G.sortNode && G.sortNode.shape === 'diamond' ? 8 : 0);
+            const estW = measure(c.label, '600 18px Georgia, serif') + 26;
+            const hitsGrp = (lx, ly, lw, lh) => grpList.some(G => {
+              const fl = gFlare(G);
+              return lx < G.x + G.w + fl + 6 && lx + lw > G.x - fl - 6 && ly < G.y + G.h + 4 && ly + lh > G.y - 4;
+            });
             if (Math.abs(uy) > 0.6) {
-              const estW = measure(c.label, '600 18px Georgia, serif') + 24;
               const rx = mx + 22;
-              const hitsRight = rx + estW > W - 36 || grpList.some(G => rx < G.x + G.w + 6 && rx + estW > G.x - 6 && my - 18 < G.y + G.h + 4 && my + 18 > G.y - 4);
+              const hitsRight = rx + estW > W - 36 || hitsGrp(rx, my - 18, estW, 36);
               if (!hitsRight) {
                 Object.assign(label.style, { left: rx.toFixed(1) + 'px', top: my.toFixed(1) + 'px', transform: 'translate(0, -50%)', color, borderColor: color });
               } else {
@@ -569,20 +574,51 @@
               let leftBound = 36, rightBound = W - 36;
               const bandTop = my - 72, bandBot = my - 12;
               grpList.forEach(G => {
+                const fl = gFlare(G);
                 if (G.y + G.h > bandTop && G.y < bandBot) {
-                  if (G.x + G.w <= mx + 12) leftBound = Math.max(leftBound, G.x + G.w + 8);
-                  if (G.x >= mx - 12) rightBound = Math.min(rightBound, G.x - 8);
+                  if (G.x + G.w + fl <= mx + 12) leftBound = Math.max(leftBound, G.x + G.w + fl + 10);
+                  if (G.x - fl >= mx - 12) rightBound = Math.min(rightBound, G.x - fl - 10);
                 }
               });
               const corridorW = rightBound - leftBound;
-              const cx = corridorW > 40 ? (leftBound + rightBound) / 2 : mx;
-              const style = { left: cx.toFixed(1) + 'px', top: (my - 22).toFixed(1) + 'px', transform: 'translate(-50%, -100%)', color, borderColor: color };
-              if (corridorW > 40 && corridorW < 260) {
-                style.maxWidth = Math.max(70, Math.floor(corridorW)) + 'px';
-                style.whiteSpace = 'normal';
-                style.textAlign = 'center';
+              let placed = false;
+              if (corridorW < Math.min(estW, 130)) {
+                const ga = groups[groupOf(c.from)], gb = groups[groupOf(c.to)];
+                const lowerYs = [];
+                if (ga && gb) {
+                  const minBot = Math.min(ga.y + ga.h, gb.y + gb.h);
+                  const maxBot = Math.max(ga.y + ga.h, gb.y + gb.h);
+                  lowerYs.push(minBot + 10);
+                  if (maxBot !== minBot) lowerYs.push(maxBot + 10);
+                }
+                for (const candY of lowerYs) {
+                  if (candY + 36 > 864) continue;
+                  let lx = mx - estW / 2;
+                  grpList.forEach(G => {
+                    const fl = gFlare(G);
+                    if (candY < G.y + G.h + 4 && candY + 36 > G.y - 4) {
+                      if (G.x - fl >= mx - 12) lx = Math.min(lx, G.x - fl - 12 - estW);
+                      if (G.x + G.w + fl <= mx + 12) lx = Math.max(lx, G.x + G.w + fl + 12);
+                    }
+                  });
+                  lx = Math.max(36, Math.min(W - 36 - estW, lx));
+                  if (!hitsGrp(lx, candY, estW, 36)) {
+                    Object.assign(label.style, { left: (lx + estW / 2).toFixed(1) + 'px', top: candY.toFixed(1) + 'px', transform: 'translate(-50%, 0)', whiteSpace: 'nowrap', color, borderColor: color });
+                    placed = true;
+                    break;
+                  }
+                }
               }
-              Object.assign(label.style, style);
+              if (!placed) {
+                const cx = corridorW > 40 ? (leftBound + rightBound) / 2 : mx;
+                const style = { left: cx.toFixed(1) + 'px', top: (my - 22).toFixed(1) + 'px', transform: 'translate(-50%, -100%)', color, borderColor: color };
+                if (corridorW > 40 && corridorW < estW) {
+                  style.maxWidth = Math.max(70, Math.floor(corridorW)) + 'px';
+                  style.whiteSpace = 'normal';
+                  style.textAlign = 'center';
+                }
+                Object.assign(label.style, style);
+              }
             }
           } else {
             Object.assign(label.style, { left: (x1 + bx) / 2 + 'px', top: (y1 + by) / 2 - 14 + 'px', color, borderColor: color });

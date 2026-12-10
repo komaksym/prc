@@ -140,8 +140,16 @@ def test_sorting_look_registered_and_accepted_by_cli() -> None:
     pairs = key_pairs("sorting")
     assert [c for _, c in pairs] == [SORTING[tone] for tone in TONES]
 
-    args = build_parser().parse_args(["explain", "--source", "fixture:shop", "--look", "sorting"])
+    args = build_parser().parse_args(["explain", "--source", "fixture:shop"])
     assert args.look == "sorting"
+
+    explicit_dark = build_parser().parse_args(
+        ["explain", "--source", "fixture:shop", "--look", "dark"]
+    )
+    assert explicit_dark.look == "dark"
+
+    preview_args = build_parser().parse_args(["board", "preview", "board.json"])
+    assert preview_args.look == "sorting"
 
 
 def test_sorting_renders_geometric_primitives_and_seek_safe_tokens(tmp_path: Path) -> None:
@@ -363,24 +371,36 @@ def test_sorting_kinetic_motion_and_label_clearance_are_seek_safe(tmp_path: Path
         assert s_act_a == s_act_a_again, "active motion state is not deterministic on reverse seek"
         assert s_draw_a == s_draw_a_again, "draw-on state is not deterministic on reverse seek"
 
-        # 5. Edge-label pills clear adjacent group box borders.
-        overlaps = page.evaluate(
+        # 5. Edge-label pills clear adjacent group box borders (including diamond flare)
+        #    and never wrap into cramped 3-4 line vertical towers.
+        label_check = page.evaluate(
             f"""(() => {{
                 seek({t_drop_end});
                 const grps = [...document.querySelectorAll('.grp')].filter(e => parseFloat(getComputedStyle(e).opacity) > 0.05)
-                    .map(e => ({{ id: e.dataset.id, r: e.getBoundingClientRect() }}));
+                    .map(e => {{
+                        const r = e.getBoundingClientRect();
+                        const flare = e.dataset.sortingShape === 'diamond' ? 8 : 0;
+                        return {{ id: e.dataset.id, left: r.left - flare, right: r.right + flare, top: r.top, bottom: r.bottom }};
+                    }});
                 const labels = [...document.querySelectorAll('.galabel')].filter(e => parseFloat(getComputedStyle(e).opacity) > 0.05)
                     .map(e => ({{ text: e.textContent, r: e.getBoundingClientRect() }}));
                 const hits = [];
+                const cramped = [];
                 for (const l of labels) {{
+                    if (l.r.height > 58) cramped.push({{ label: l.text, h: Math.round(l.r.height), w: Math.round(l.r.width) }});
                     for (const g of grps) {{
-                        const ox = Math.min(l.r.right, g.r.right) - Math.max(l.r.left, g.r.left);
-                        const oy = Math.min(l.r.bottom, g.r.bottom) - Math.max(l.r.top, g.r.top);
+                        const ox = Math.min(l.r.right, g.right) - Math.max(l.r.left, g.left);
+                        const oy = Math.min(l.r.bottom, g.bottom) - Math.max(l.r.top, g.top);
                         if (ox > 1 && oy > 1) hits.push({{ label: l.text, group: g.id, ox: Math.round(ox), oy: Math.round(oy) }});
                     }}
                 }}
-                return hits;
+                return {{ hits, cramped }};
             }})()"""
         )
-        assert overlaps == [], f"edge-label pills overlap group boxes: {overlaps}"
+        assert label_check["hits"] == [], (
+            f"edge-label pills overlap group boxes: {label_check['hits']}"
+        )
+        assert label_check["cramped"] == [], (
+            f"edge-label pills wrapped too narrowly: {label_check['cramped']}"
+        )
         browser.close()

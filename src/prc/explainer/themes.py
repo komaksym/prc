@@ -42,6 +42,8 @@ LOOKS: dict[str, Look] = {
     )
 }
 
+DEFAULT_LOOK = "sorting"
+
 
 def look(name: str) -> Look:
     if name not in LOOKS:

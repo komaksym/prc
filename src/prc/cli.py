@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from prc.controller import fixture_suite
-from prc.explainer.themes import LOOKS
+from prc.explainer.themes import DEFAULT_LOOK, LOOKS
 from prc.fixture_source import FIXTURE_EPOCH
 from prc.github_source import GitHubSource
 from prc.identity import to_jsonable
@@ -138,9 +138,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     explain.add_argument(
         "--look",
-        default="dark",
+        default=DEFAULT_LOOK,
         choices=tuple(LOOKS),
-        help="visual look for the video and page (default: dark)",
+        help=f"visual look for the video and page (default: {DEFAULT_LOOK})",
     )
     explain.add_argument("--out", type=Path, default=Path("artifacts/explain"))
     explain.add_argument(
@@ -182,9 +182,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     board_cmds["preview"].add_argument(
         "--look",
-        default="dark",
+        default=DEFAULT_LOOK,
         choices=tuple(LOOKS),
-        help="visual look for the preview stills (default: dark)",
+        help=f"visual look for the preview stills (default: {DEFAULT_LOOK})",
     )
 
     skill = sub.add_parser("skill", help="install the board-writer skill for your agent")
