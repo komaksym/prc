@@ -30,9 +30,40 @@
   const D = (cls, html, parent) => { const d = document.createElement('div'); if (cls) d.className = cls; if (html != null) d.innerHTML = html; if (parent) parent.appendChild(d); return d; };
   const cueT = (s, pred) => { const c = (s.cues || []).find(pred); return c ? c.t : Infinity; };
 
-  const SORT_GATE_RE = /\b(check|checks|filter|gate|guard|policy|verify|verifier|auth|router|sorter|branch|decision|dispatch)\b/i;
-  const SORT_BIN_RE = /\b(error|errors|fault|faults|store|storage|db|database|cache|queue|bin|sink|output|bucket|log|logs|table|state|archive)\b/i;
-  const sortShapeOf = text => SORT_GATE_RE.test(text) ? 'diamond' : SORT_BIN_RE.test(text) ? 'bin' : 'node';
+  const SORT_GATE_RE = /\b(check|checks|filter|gate|guard|policy|verify|verifier|auth|router|sorter|branch|decision|dispatch|validator|validate|validation|parser|parse|handler|match|matcher|resolve|resolver|normaliz\w*)\b/i;
+  const SORT_BIN_RE = /\b(error|errors|fault|faults|store|storage|db|database|cache|queue|bin|sink|output|bucket|log|logs|table|state|archive|target|targets|schema|config|result|results|response|payload|collection|registry|issues)\b/i;
+  const SORT_SHAPES = new Set(['node', 'diamond', 'bin']);
+  const sortTopology = s => {
+    const owner = {};
+    const inDeg = {}, outDeg = {};
+    let maxCol = 0;
+    (s.groups || []).forEach(g => {
+      owner[g.id] = g.id;
+      inDeg[g.id] = 0;
+      outDeg[g.id] = 0;
+      if (typeof g.col === 'number' && g.col > maxCol) maxCol = g.col;
+      (g.items || []).forEach(it => { owner[it.id] = g.id; });
+    });
+    (s.cues || []).forEach(c => {
+      if (c.do !== 'arrow' && c.do !== 'fly') return;
+      const a = owner[c.from], b = owner[c.to];
+      if (a && b && a !== b) { outDeg[a]++; inDeg[b]++; }
+    });
+    return { inDeg, outDeg, maxCol };
+  };
+  const sortShapeOf = (g, topo) => {
+    if (g && typeof g.shape === 'string' && SORT_SHAPES.has(g.shape)) return g.shape;
+    const text = String((g && g.title) || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
+    if (SORT_GATE_RE.test(text)) return 'diamond';
+    if (SORT_BIN_RE.test(text)) return 'bin';
+    if (!g || !topo) return 'node';
+    const hasSlot = (g.items || []).some(it => it.kind === 'slot');
+    const col = typeof g.col === 'number' ? g.col : 0;
+    const inD = topo.inDeg[g.id] || 0, outD = topo.outDeg[g.id] || 0;
+    if (hasSlot || (topo.maxCol > 0 && col === topo.maxCol && inD > 0 && outD === 0)) return 'bin';
+    if ((col > 0 && col < topo.maxCol) || (inD > 0 && outD > 0)) return 'diamond';
+    return 'node';
+  };
   const strokeLen = el => { try { return typeof el.getTotalLength === 'function' ? el.getTotalLength() : 0; } catch { return 0; } };
   const ensureSortGlow = (svg, id) => {
     const defs = S('defs', {}, svg);
@@ -466,13 +497,14 @@
     if (s.groups.some(g => g.x == null)) autoLayout(s);
     const sortSvg = isSorting ? S('svg', { class: 'sort-layer', viewBox: `0 0 ${W} ${H}`, width: W, height: H }, root) : null;
     const sortGlowId = sortSvg ? ensureSortGlow(sortSvg, `sortGlow${s.i}`) : null;
+    const sortTopo = isSorting ? sortTopology(s) : null;
 
     s.groups.forEach((g, idx) => {
       const HEAD = groupHead(s, g);
       const inside = Math.max(1, g.items.filter(it => !it.outside).length);
       const iw = g.row ? (g.w - 2 * PAD - (inside - 1) * GAP) / inside : g.w - 2 * PAD;
       const h = groupH(s, g);
-      const shape = isSorting ? sortShapeOf(g.title) : null;
+      const shape = isSorting ? sortShapeOf(g, sortTopo) : null;
       const baseColor = shape === 'bin' ? C.gold : C.blue;
       const sortNode = sortSvg ? buildSortGroup(sortSvg, g.x, g.y, g.w, h, HEAD, shape, baseColor, sortGlowId) : null;
       const el = D('grp', `<div class="gt">${esc(g.title)}</div>${g.sub ? `<div class="gs">${fmt(g.sub)}</div>` : ''}`, root);

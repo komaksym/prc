@@ -2,10 +2,9 @@
 
 Captions keep the code; only the voice hears the rewrite. Kokoro reads
 `s2e3` as "ess ee" and `ErrNotExist` as "earn not exist", so each code
-token is split into its parts before synthesis. A comma after the first word
-keeps its last sound ("find next" ran together into "fine next"), and verbs
-Kokoro reads in the past tense get a respelling ("read" became "red").
-The listening gate expects the plain written words, from `heard_as`.
+token is split into its parts before synthesis. Verbs Kokoro reads in
+the past tense get a respelling ("read" became "red"). The listening
+gate expects the plain written words, from `heard_as`.
 """
 
 from __future__ import annotations
@@ -82,7 +81,7 @@ def _words(word: str) -> list[str]:
 
 
 def say_token(word: str, voice: bool = True) -> str:
-    """A code token as words: with pauses and respellings for the voice, or as written."""
+    """A code token as words: with respellings for the voice, or as written."""
     if voice and word in TOKEN_SOUNDS:
         return TOKEN_SOUNDS[word]
     if _is_file(word):
@@ -93,14 +92,6 @@ def say_token(word: str, voice: bool = True) -> str:
     if not voice:
         return " ".join(words)
     words = [SOUNDS.get(w, w) for w in words]
-    if (
-        ("_" not in word or "." in word)
-        and len(words) > 1
-        and len(words[0]) > 1
-        and words[0].isalpha()
-        and words[1].isalpha()
-    ):
-        words[0] += ","
     return " ".join(words)
 
 

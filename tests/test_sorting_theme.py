@@ -404,3 +404,165 @@ def test_sorting_kinetic_motion_and_label_clearance_are_seek_safe(tmp_path: Path
             f"edge-label pills wrapped too narrowly: {label_check['cramped']}"
         )
         browser.close()
+
+
+def _render_group_shapes(
+    tmp_path: Path,
+    name: str,
+    groups: list[dict[str, Any]],
+    cues: list[dict[str, Any]],
+) -> dict[str, str]:
+    from playwright.sync_api import sync_playwright
+
+    from prc.explainer.check import verify_board
+    from prc.explainer.render import render
+    from prc.explainer.voice import NoneBackend
+
+    m, base_board = _sorting_board()
+    board = {
+        "name": name,
+        "scenes": [
+            base_board["scenes"][0],
+            {
+                "type": "groups",
+                "groups": groups,
+                "cite": base_board["scenes"][1]["cite"],
+                "say": ["The first stage passes work to the second and then to the third."],
+                "cues": cues,
+            },
+        ],
+    }
+    facts = verify_board(board, m)
+    out = tmp_path / name
+    render(board, m, facts, out, NoneBackend(), None, keys_only=True, look_name="sorting")
+    scene1 = board["scenes"][1]
+    t_mid = (float(scene1["start"]) + float(scene1["end"])) / 2
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        page.goto((out / "player.html").as_uri())
+        page.wait_for_function("window.ready === true")
+        result: dict[str, str] = page.evaluate(
+            f"""seek({t_mid}), Object.fromEntries(
+                [...document.querySelectorAll('.grp')].map(el => [el.dataset.id, el.dataset.sortingShape || ''])
+            )"""
+        )
+        browser.close()
+    return result
+
+
+def test_sorting_shape_keywords_topology_and_explicit_override(tmp_path: Path) -> None:
+    # 1. hono#5687-style group titles map to diamond + bin, never collapsing to all node.
+    hono_shapes = _render_group_shapes(
+        tmp_path,
+        "hono-keywords",
+        groups=[
+            {
+                "id": "g_val",
+                "title": "validator",
+                "sub": "loader.py: validates input",
+                "col": 0,
+                "row": True,
+                "items": [{"id": "i_v", "text": "load_file"}],
+            },
+            {
+                "id": "g_hdl",
+                "title": "defineHandler",
+                "sub": "loader.py: defines handler",
+                "col": 1,
+                "row": True,
+                "items": [{"id": "i_h", "text": "check_jobs"}],
+            },
+            {
+                "id": "g_tgt",
+                "title": "request targets",
+                "sub": "loader.py: collected targets",
+                "col": 2,
+                "row": True,
+                "items": [{"id": "i_t", "text": "ReadError"}],
+            },
+        ],
+        cues=[
+            {"at": "passes work", "do": "arrow", "from": "g_val", "to": "g_hdl"},
+            {"at": "to the third", "do": "arrow", "from": "g_hdl", "to": "g_tgt"},
+        ],
+    )
+    assert hono_shapes == {"g_val": "diamond", "g_hdl": "diamond", "g_tgt": "bin"}
+
+    # 2. Arbitrary non-keyword names get node -> diamond -> bin via structural topology fallback.
+    topo_shapes = _render_group_shapes(
+        tmp_path,
+        "topology-fallback",
+        groups=[
+            {
+                "id": "g_a",
+                "title": "alpha",
+                "sub": "loader.py: first stage",
+                "col": 0,
+                "row": True,
+                "items": [{"id": "i_a", "text": "load_file"}],
+            },
+            {
+                "id": "g_b",
+                "title": "beta",
+                "sub": "loader.py: middle stage",
+                "col": 1,
+                "row": True,
+                "items": [{"id": "i_b", "text": "check_jobs"}],
+            },
+            {
+                "id": "g_c",
+                "title": "gamma",
+                "sub": "loader.py: final stage",
+                "col": 2,
+                "row": True,
+                "items": [{"id": "i_c", "text": "ReadError"}],
+            },
+        ],
+        cues=[
+            {"at": "passes work", "do": "arrow", "from": "g_a", "to": "g_b"},
+            {"at": "to the third", "do": "arrow", "from": "g_b", "to": "g_c"},
+        ],
+    )
+    assert topo_shapes == {"g_a": "node", "g_b": "diamond", "g_c": "bin"}
+
+    # 3. Explicit g.shape overrides both keyword matching and structural topology.
+    override_shapes = _render_group_shapes(
+        tmp_path,
+        "explicit-override",
+        groups=[
+            {
+                "id": "g_1",
+                "title": "validator",
+                "sub": "loader.py: forced bin",
+                "col": 0,
+                "shape": "bin",
+                "row": True,
+                "items": [{"id": "i_1", "text": "load_file"}],
+            },
+            {
+                "id": "g_2",
+                "title": "error store",
+                "sub": "loader.py: forced node",
+                "col": 1,
+                "shape": "node",
+                "row": True,
+                "items": [{"id": "i_2", "text": "check_jobs"}],
+            },
+            {
+                "id": "g_3",
+                "title": "gamma",
+                "sub": "loader.py: forced diamond",
+                "col": 2,
+                "shape": "diamond",
+                "row": True,
+                "items": [{"id": "i_3", "text": "ReadError"}],
+            },
+        ],
+        cues=[
+            {"at": "passes work", "do": "arrow", "from": "g_1", "to": "g_2"},
+            {"at": "to the third", "do": "arrow", "from": "g_2", "to": "g_3"},
+        ],
+    )
+    assert override_shapes == {"g_1": "bin", "g_2": "node", "g_3": "diamond"}
