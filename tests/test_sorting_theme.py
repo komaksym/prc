@@ -566,3 +566,101 @@ def test_sorting_shape_keywords_topology_and_explicit_override(tmp_path: Path) -
         ],
     )
     assert override_shapes == {"g_1": "bin", "g_2": "node", "g_3": "diamond"}
+
+
+def test_sorting_graph_nodes_classify_gate_and_bin_shapes(tmp_path: Path) -> None:
+    """MAKERS.graph passes {title, shape} to sortShapeOf so gate/bin nodes don't collapse to node."""
+    from playwright.sync_api import sync_playwright
+
+    from prc.explainer.check import verify_board
+    from prc.explainer.render import render
+    from prc.explainer.voice import NoneBackend
+
+    m, _ = _sorting_board()
+    m["symbols"] = [
+        {
+            "id": "s_load",
+            "qualname": "load_file",
+            "path": "loader.py",
+            "status": "added",
+            "span": [1, 1],
+        },
+        {
+            "id": "s_check",
+            "qualname": "open check",
+            "path": "loader.py",
+            "status": "added",
+            "span": [2, 2],
+        },
+        {
+            "id": "s_store",
+            "qualname": "error store",
+            "path": "loader.py",
+            "status": "added",
+            "span": [3, 4],
+        },
+    ]
+    m["edges"] = [
+        {"source": "s_load", "target": "s_check", "status": "added"},
+        {"source": "s_check", "target": "s_store", "status": "added"},
+    ]
+    board: dict[str, Any] = {
+        "name": "sorting-graph-shapes",
+        "scenes": [
+            {
+                "type": "title",
+                "kicker": "Merged pull request",
+                "say": ["Graph nodes classify into sorting primitives."],
+            },
+            {
+                "type": "graph",
+                "nodes": ["s_load", "s_check", "s_store"],
+                "edges": [["s_load", "s_check"], ["s_check", "s_store"]],
+                "cite": [{"line": "loader.py:1", "match": "def load_file"}],
+                "say": ["Loader feeds open check and routes into error store."],
+                "cues": [
+                    {"at": "Loader", "do": "show", "ids": ["s_load", "s_check", "s_store"]},
+                    {
+                        "at": "routes into",
+                        "do": "draw",
+                        "edges": [["s_load", "s_check"], ["s_check", "s_store"]],
+                    },
+                ],
+            },
+        ],
+    }
+
+    facts = verify_board(board, m)
+    out = tmp_path / "graph-shapes"
+    render(board, m, facts, out, NoneBackend(), None, keys_only=True)
+    scene1 = board["scenes"][1]
+    t_mid = (scene1["start"] + scene1["end"]) / 2
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        page.goto((out / "player.html").as_uri())
+        page.wait_for_function("window.ready === true")
+        result = page.evaluate(
+            f"""seek({t_mid}), Object.fromEntries(
+                [...document.querySelectorAll('g[data-sorting-shape]')].map(g => [
+                    (g.querySelector('text.nlabel')?.textContent || '').trim(),
+                    {{
+                        shape: g.dataset.sortingShape,
+                        hasPolygon: !!g.querySelector('polygon'),
+                        hasPath: !!g.querySelector('path'),
+                        hasEllipse: !!g.querySelector('ellipse'),
+                        hasRect: !!g.querySelector('rect'),
+                    }}
+                ])
+            )"""
+        )
+        browser.close()
+
+    assert result["load_file"]["shape"] == "node"
+    assert result["load_file"]["hasRect"] is True
+    assert result["open check"]["shape"] == "diamond"
+    assert result["open check"]["hasPolygon"] is True
+    assert result["error store"]["shape"] == "bin"
+    assert result["error store"]["hasPath"] is True
+    assert result["error store"]["hasEllipse"] is True

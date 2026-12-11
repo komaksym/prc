@@ -29,7 +29,7 @@ from prc.explainer.check import shown_files
 from prc.explainer.evidence import copy_shots
 from prc.explainer.highlight import TOKEN_CLASSES, _git_reader, git_blob_size, paint_map
 from prc.explainer.preflight import line_coverage
-from prc.explainer.themes import look
+from prc.explainer.themes import DEFAULT_LOOK, look
 from prc.explainer.units import Unit, units
 from prc.explainer.units import key as unit_key
 from prc.presentation.urlpolicy import github_blob_url
@@ -757,7 +757,7 @@ def render_page(
     has_video: bool,
     infographic: bytes | None = None,
     git_dir: str | None = None,
-    look_name: str = "dark",
+    look_name: str = DEFAULT_LOOK,
     evidence_dir: Path | str | None = None,
 ) -> str:
     theme = look(look_name)

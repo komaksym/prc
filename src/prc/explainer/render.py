@@ -19,7 +19,7 @@ from prc.explainer.evidence import copy_shots, load_evidence
 from prc.explainer.jointest import document
 from prc.explainer.jointest import run as join_run
 from prc.explainer.page import files_url
-from prc.explainer.themes import Look, look
+from prc.explainer.themes import DEFAULT_LOOK, Look, look
 from prc.explainer.timing import check_stamped_cues, fit_sentences
 from prc.explainer.voice import Backend
 from prc.tones import key_script
@@ -448,7 +448,7 @@ def render(
     git_dir: str | None = None,
     keys_only: bool = False,
     evidence_dir: Path | str | None = None,
-    look_name: str = "dark",
+    look_name: str = DEFAULT_LOOK,
 ) -> Rendered:
     theme = look(look_name)
     check_tools(need_video=not keys_only)
@@ -487,7 +487,7 @@ def render_board(
     backend: Backend,
     git_dir: str | None = None,
     evidence_dir: Path | str | None = None,
-    look_name: str = "dark",
+    look_name: str = DEFAULT_LOOK,
 ) -> Rendered:
     """Check, fill and render a board file against a map file. Used by tests and the CLI."""
     board = json.loads(board_path.read_text())

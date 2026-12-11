@@ -52,11 +52,12 @@
     return { inDeg, outDeg, maxCol };
   };
   const sortShapeOf = (g, topo) => {
-    if (g && typeof g.shape === 'string' && SORT_SHAPES.has(g.shape)) return g.shape;
-    const text = String((g && g.title) || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
+    if (g && typeof g === 'object' && typeof g.shape === 'string' && SORT_SHAPES.has(g.shape)) return g.shape;
+    const raw = typeof g === 'string' ? g : (g && g.title) || '';
+    const text = String(raw).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
     if (SORT_GATE_RE.test(text)) return 'diamond';
     if (SORT_BIN_RE.test(text)) return 'bin';
-    if (!g || !topo) return 'node';
+    if (!g || typeof g !== 'object' || !topo) return 'node';
     const hasSlot = (g.items || []).some(it => it.kind === 'slot');
     const col = typeof g.col === 'number' ? g.col : 0;
     const inD = topo.inDeg[g.id] || 0, outD = topo.outDeg[g.id] || 0;
@@ -176,7 +177,7 @@
       const g = S('g', {}, gN);
       const sortStrokes = [];
       if (isSorting) {
-        const shape = sortShapeOf(n.label + ' ' + n.sub);
+        const shape = sortShapeOf({ title: `${n.label || ''} ${n.sub || ''}`, shape: n.shape });
         g.dataset.sortingShape = shape;
         if (shape === 'diamond') {
           const prow = 14;
