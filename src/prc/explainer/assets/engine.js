@@ -8,6 +8,7 @@
   const [red, gold, blue, green, grey] = KEY.map(k => k[1]);
   const look = getComputedStyle(document.documentElement);
   const v = (name, dflt) => look.getPropertyValue(name).trim() || dflt;
+  const isSorting = v('--prc-look', '') === 'sorting';
   const C = { blue, green, red, gold, grey, text: v('--prc-text', '#ECEFF4'), dim: v('--prc-dim', '#5B6475'), bg: v('--prc-bg', '#0E1320') };
   const STATUS = { modified: C.gold, added: C.green, context: C.grey, removed: C.red, kept: C.grey };
   const TONE = { bad: C.red, good: C.green, info: C.gold };
@@ -28,6 +29,104 @@
   const S = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
   const D = (cls, html, parent) => { const d = document.createElement('div'); if (cls) d.className = cls; if (html != null) d.innerHTML = html; if (parent) parent.appendChild(d); return d; };
   const cueT = (s, pred) => { const c = (s.cues || []).find(pred); return c ? c.t : Infinity; };
+
+  const SORT_GATE_RE = /\b(check|checks|filter|gate|guard|policy|verify|verifier|auth|router|sorter|branch|decision|dispatch|validator|validate|validation|parser|parse|handler|match|matcher|resolve|resolver|normaliz\w*)\b/i;
+  const SORT_BIN_RE = /\b(error|errors|fault|faults|store|storage|db|database|cache|queue|bin|sink|output|bucket|log|logs|table|state|archive|target|targets|schema|config|result|results|response|payload|collection|registry|issues)\b/i;
+  const SORT_SHAPES = new Set(['node', 'diamond', 'bin']);
+  const sortTopology = s => {
+    const owner = {};
+    const inDeg = {}, outDeg = {};
+    let maxCol = 0;
+    (s.groups || []).forEach(g => {
+      owner[g.id] = g.id;
+      inDeg[g.id] = 0;
+      outDeg[g.id] = 0;
+      if (typeof g.col === 'number' && g.col > maxCol) maxCol = g.col;
+      (g.items || []).forEach(it => { owner[it.id] = g.id; });
+    });
+    (s.cues || []).forEach(c => {
+      if (c.do !== 'arrow' && c.do !== 'fly') return;
+      const a = owner[c.from], b = owner[c.to];
+      if (a && b && a !== b) { outDeg[a]++; inDeg[b]++; }
+    });
+    return { inDeg, outDeg, maxCol };
+  };
+  const sortShapeOf = (g, topo) => {
+    if (g && typeof g === 'object' && typeof g.shape === 'string' && SORT_SHAPES.has(g.shape)) return g.shape;
+    const raw = typeof g === 'string' ? g : (g && g.title) || '';
+    const text = String(raw).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
+    if (SORT_GATE_RE.test(text)) return 'diamond';
+    if (SORT_BIN_RE.test(text)) return 'bin';
+    if (!g || typeof g !== 'object' || !topo) return 'node';
+    const hasSlot = (g.items || []).some(it => it.kind === 'slot');
+    const col = typeof g.col === 'number' ? g.col : 0;
+    const inD = topo.inDeg[g.id] || 0, outD = topo.outDeg[g.id] || 0;
+    if (hasSlot || (topo.maxCol > 0 && col === topo.maxCol && inD > 0 && outD === 0)) return 'bin';
+    if ((col > 0 && col < topo.maxCol) || (inD > 0 && outD > 0)) return 'diamond';
+    return 'node';
+  };
+  const strokeLen = el => { try { return typeof el.getTotalLength === 'function' ? el.getTotalLength() : 0; } catch { return 0; } };
+  const ensureSortGlow = (svg, id) => {
+    const defs = S('defs', {}, svg);
+    defs.innerHTML = `<filter id="${id}" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`;
+    return id;
+  };
+  const buildSortGroup = (svg, x, y, w, h, headH, shape, color, glowId) => {
+    const g = S('g', { class: 'sort-node', 'data-sorting-shape': shape, 'data-sorting-active': '0', opacity: 0 }, svg);
+    const strokes = [];
+    let halo = null;
+    let emblem = null;
+    let emblemCenter = null;
+    const haloAttrs = { class: 'sort-halo', fill: 'none', stroke: color, 'stroke-width': 10, opacity: 0 };
+    if (glowId) haloAttrs.filter = `url(#${glowId})`;
+    if (shape === 'diamond') {
+      const prow = Math.min(20, w * 0.08);
+      const pts = [
+        [x + prow, y], [x + w - prow, y], [x + w + 8, y + h / 2],
+        [x + w - prow, y + h], [x + prow, y + h], [x - 8, y + h / 2],
+      ].map(p => p.map(q => q.toFixed(1)).join(',')).join(' ');
+      halo = S('polygon', { ...haloAttrs, points: pts, 'stroke-linejoin': 'round' }, g);
+      const poly = S('polygon', { class: 'sort-diamond', points: pts, fill: '#000000', stroke: color, 'stroke-width': 2.6, 'stroke-linejoin': 'round' }, g);
+      strokes.push({ el: poly, len: strokeLen(poly), isPort: false });
+      S('line', { x1: x + prow + 6, x2: x + w - prow - 6, y1: y + headH - 12, y2: y + headH - 12, stroke: '#2A2A2A', 'stroke-width': 1.2 }, g);
+      const cx = x + w - 34, cy = y + 32, r = 12;
+      emblem = S('polygon', { class: 'sort-emblem', points: `${cx},${cy - r} ${cx + r},${cy} ${cx},${cy + r} ${cx - r},${cy}`, fill: rgba(color, 0.28), stroke: color, 'stroke-width': 2.2, 'stroke-linejoin': 'round' }, g);
+      emblemCenter = [cx, cy];
+    } else if (shape === 'bin') {
+      const ry = 10, rx = w / 2, cx = x + rx, topY = y + ry, botY = y + h - ry;
+      const bodyD = `M${x},${topY} L${x},${botY} A${rx},${ry} 0 0 0 ${x + w},${botY} L${x + w},${topY}`;
+      halo = S('path', { ...haloAttrs, d: bodyD, 'stroke-linejoin': 'round' }, g);
+      const body = S('path', { class: 'sort-bin-body', d: bodyD, fill: '#000000', stroke: color, 'stroke-width': 2.6, 'stroke-linejoin': 'round' }, g);
+      const rim = S('ellipse', { class: 'sort-bin-rim', cx, cy: topY, rx, ry, fill: '#000000', stroke: color, 'stroke-width': 2.2 }, g);
+      strokes.push({ el: body, len: strokeLen(body), isPort: false }, { el: rim, len: strokeLen(rim), isPort: false });
+    } else {
+      halo = S('rect', { ...haloAttrs, x, y, width: w, height: h, rx: 10 }, g);
+      const rect = S('rect', { class: 'sort-rect', x, y, width: w, height: h, rx: 10, fill: '#000000', stroke: color, 'stroke-width': 2.5 }, g);
+      strokes.push({ el: rect, len: strokeLen(rect), isPort: false });
+      S('line', { x1: x + 16, x2: x + w - 16, y1: y + headH - 12, y2: y + headH - 12, stroke: '#2A2A2A', 'stroke-width': 1.2 }, g);
+      const pL = S('circle', { cx: x, cy: y + h / 2, r: 4.5, fill: '#000000', stroke: color, 'stroke-width': 2 }, g);
+      const pR = S('circle', { cx: x + w, cy: y + h / 2, r: 4.5, fill: '#000000', stroke: color, 'stroke-width': 2 }, g);
+      strokes.push({ el: pL, len: 0, isPort: true }, { el: pR, len: 0, isPort: true });
+    }
+    return { g, halo, strokes, emblem, emblemCenter, shape, baseColor: color, cx: x + w / 2, cy: y + h / 2 };
+  };
+  const makeSortToken = (svg, color, isBad, glowId) => {
+    const g = S('g', { class: 'sort-token', 'data-sorting-token': '1', opacity: 0 }, svg);
+    const haloAttrs = { r: 13, fill: color, 'fill-opacity': 0.24 };
+    if (glowId) haloAttrs.filter = `url(#${glowId})`;
+    S('circle', haloAttrs, g);
+    S('circle', { r: 10, fill: 'none', stroke: color, 'stroke-width': 1.4, opacity: 0.55 }, g);
+    if (isBad) {
+      S('polygon', { points: '0,-8 7,0 0,8 -7,0', fill: color, 'fill-opacity': 0.65, stroke: color, 'stroke-width': 2.2, 'stroke-linejoin': 'round' }, g);
+    } else {
+      S('circle', { r: 6.2, fill: color, 'fill-opacity': 0.65, stroke: color, 'stroke-width': 2.2 }, g);
+    }
+    S('circle', { r: 2.3, fill: '#ECECEC', opacity: 0.9 }, g);
+    return g;
+  };
+  const makeSortPortRing = (svg, x, y, color) => S('circle', {
+    class: 'sort-port-ring', 'data-sorting-port-ring': '1', cx: x.toFixed(1), cy: y.toFixed(1), r: 7, fill: 'none', stroke: color, 'stroke-width': 2.4, opacity: 0,
+  }, svg);
 
   const MAKERS = {};
 
@@ -76,30 +175,56 @@
     s.nodes.forEach(n => {
       const color = STATUS[n.status];
       const g = S('g', {}, gN);
-      S('rect', { width: n.w, height: n.h, rx: 18, fill: color + '22', stroke: color, 'stroke-width': 3 }, g);
+      const sortStrokes = [];
+      if (isSorting) {
+        const shape = sortShapeOf({ title: `${n.label || ''} ${n.sub || ''}`, shape: n.shape });
+        g.dataset.sortingShape = shape;
+        if (shape === 'diamond') {
+          const prow = 14;
+          const pts = [[prow, 0], [n.w - prow, 0], [n.w + 6, n.h / 2], [n.w - prow, n.h], [prow, n.h], [-6, n.h / 2]].map(p => p.join(',')).join(' ');
+          const el = S('polygon', { points: pts, fill: '#000000', stroke: color, 'stroke-width': 2.6, 'stroke-linejoin': 'round' }, g);
+          sortStrokes.push({ el, len: strokeLen(el) });
+        } else if (shape === 'bin') {
+          const ry = 8, rx = n.w / 2;
+          const bEl = S('path', { d: `M0,${ry} L0,${n.h - ry} A${rx},${ry} 0 0 0 ${n.w},${n.h - ry} L${n.w},${ry}`, fill: '#000000', stroke: color, 'stroke-width': 2.6 }, g);
+          const rEl = S('ellipse', { cx: rx, cy: ry, rx, ry, fill: '#000000', stroke: color, 'stroke-width': 2.2 }, g);
+          sortStrokes.push({ el: bEl, len: strokeLen(bEl) }, { el: rEl, len: strokeLen(rEl) });
+        } else {
+          const el = S('rect', { width: n.w, height: n.h, rx: 10, fill: '#000000', stroke: color, 'stroke-width': 2.5 }, g);
+          sortStrokes.push({ el, len: strokeLen(el) });
+        }
+      } else {
+        S('rect', { width: n.w, height: n.h, rx: 18, fill: color + '22', stroke: color, 'stroke-width': 3 }, g);
+      }
       S('text', { x: n.w / 2, y: 45, 'text-anchor': 'middle', class: 'nlabel' }, g).textContent = n.label;
       S('text', { x: n.w / 2, y: 74, 'text-anchor': 'middle', class: 'nsub' }, g).textContent = n.sub;
-      const ring = S('rect', { width: n.w, height: n.h, rx: 18, fill: 'none', stroke: color, 'stroke-width': 4, opacity: 0 }, g);
+      const ring = S('rect', { width: n.w, height: n.h, rx: isSorting ? 10 : 18, fill: 'none', stroke: color, 'stroke-width': 4, opacity: 0 }, g);
       const mark = S('g', { opacity: 0 }, g);
       const mc = S('circle', { r: 23, fill: C.bg, stroke: C.red, 'stroke-width': 3 }, mark);
       const mt = S('text', { y: 11, 'text-anchor': 'middle', class: 'mark', fill: C.red }, mark);
-      byId[n.id] = { n, g, ring, mark, mc, mt, show: Infinity, pulses: [], markAt: Infinity };
+      byId[n.id] = { n, g, ring, mark, mc, mt, show: Infinity, pulses: [], markAt: Infinity, sortStrokes };
     });
 
     const edges = {};
-    s.edges.forEach(e => {
+    s.edges.forEach((e, idx) => {
       const a = byId[e.s].n, b = byId[e.t].n;
       const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x - 16, y2 = b.y + b.h / 2;
       const dx = Math.max(50, (x2 - x1) * 0.5);
       const color = STATUS[e.status];
-      const p = S('path', { d: `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`, fill: 'none', stroke: color, 'stroke-width': e.status === 'added' ? 4.5 : 3.5, 'stroke-linecap': 'round' }, gE);
+      const dStr = `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+      const p = S('path', { d: dStr, fill: 'none', stroke: color, 'stroke-width': isSorting ? 2.8 : (e.status === 'added' ? 4.5 : 3.5), 'stroke-linecap': 'round' }, gE);
       const L = p.getTotalLength();
       p.style.strokeDasharray = `${L} ${L}`;
       p.style.strokeDashoffset = L;
+      const sortFlow = isSorting ? S('path', { class: 'sort-flow', d: dStr, fill: 'none', stroke: color, 'stroke-width': 2.6, 'stroke-dasharray': '6 14', 'stroke-linecap': 'round', opacity: 0 }, gE) : null;
       const end = p.getPointAtLength(L), pre = p.getPointAtLength(Math.max(0, L - 3));
       const ang = Math.atan2(end.y - pre.y, end.x - pre.x) * 180 / Math.PI;
       const head = S('path', { d: 'M-2,-10 L16,0 L-2,10 Z', fill: color, opacity: 0, transform: `translate(${end.x},${end.y}) rotate(${ang})` }, gE);
-      edges[e.s + '>' + e.t] = { e, p, L, head, at: Infinity };
+      const sortTokens = isSorting
+        ? [0, 1 / 3, 2 / 3].map(offset => ({ g: makeSortToken(gT, color, e.status === 'removed', `glow${s.i}`), offset: (offset + idx * 0.17) % 1 }))
+        : [];
+      const sortPortRing = isSorting ? makeSortPortRing(gT, end.x, end.y, color) : null;
+      edges[e.s + '>' + e.t] = { e, p, L, head, at: Infinity, sortFlow, sortTokens, sortPortRing };
     });
 
     const AREA = { x: 80, y: 120, w: 1760, h: 700 };
@@ -174,6 +299,19 @@
         const o = prog(t, N.show, 0.5), sc = lerp(0.8, 1, o), n = N.n;
         N.g.setAttribute('opacity', o);
         N.g.setAttribute('transform', `translate(${n.x + n.w / 2},${n.y + n.h / 2}) scale(${sc}) translate(${-n.w / 2},${-n.h / 2})`);
+        if (N.sortStrokes && N.sortStrokes.length) {
+          const drawK = prog(t, N.show, 0.6);
+          N.sortStrokes.forEach(st => {
+            const L = st.len || (st.len = strokeLen(st.el));
+            if (L > 0 && drawK < 0.999) {
+              st.el.setAttribute('stroke-dasharray', `${L.toFixed(1)} ${L.toFixed(1)}`);
+              st.el.setAttribute('stroke-dashoffset', (L * (1 - drawK)).toFixed(2));
+            } else {
+              st.el.setAttribute('stroke-dasharray', 'none');
+              st.el.setAttribute('stroke-dashoffset', '0');
+            }
+          });
+        }
         let ro = 0, rs = 1;
         N.pulses.forEach(pt => { const q = (t - pt) / 0.9; if (q >= 0 && q <= 1) { ro = 1 - q; rs = 1 + 0.2 * smooth(q); } });
         N.ring.setAttribute('opacity', ro);
@@ -186,6 +324,33 @@
         const k = prog(t, E.at, 0.8);
         E.p.style.strokeDashoffset = E.L * (1 - k);
         E.head.setAttribute('opacity', clamp((k - 0.8) / 0.2));
+        if (E.sortFlow) {
+          E.sortFlow.setAttribute('opacity', k >= 0.95 ? '0.6' : '0');
+          E.sortFlow.style.strokeDashoffset = (-((t * 48) % 20)).toFixed(2);
+        }
+        if (E.sortTokens && E.sortTokens.length) {
+          if (k < 0.95) {
+            E.sortTokens.forEach(tok => tok.g.setAttribute('opacity', 0));
+            if (E.sortPortRing) {
+              E.sortPortRing.setAttribute('opacity', '0');
+              E.sortPortRing.setAttribute('r', '7');
+            }
+          } else {
+            const speed = 0.5;
+            E.sortTokens.forEach(tok => {
+              const u = (((t - E.at) * speed + tok.offset) % 1 + 1) % 1;
+              const pt = E.p.getPointAtLength(E.L * smooth(u));
+              const alpha = Math.min(clamp(u / 0.12), clamp((1 - u) / 0.12));
+              tok.g.setAttribute('transform', `translate(${pt.x.toFixed(1)},${pt.y.toFixed(1)})`);
+              tok.g.setAttribute('opacity', alpha.toFixed(3));
+            });
+            if (E.sortPortRing) {
+              const phase = (((t - E.at) * speed * 3) % 1 + 1) % 1;
+              E.sortPortRing.setAttribute('r', lerp(6, 22, easeOut(phase)).toFixed(2));
+              E.sortPortRing.setAttribute('opacity', ((1 - phase) * (1 - phase) * 0.85).toFixed(3));
+            }
+          }
+        }
       });
 
       walks.forEach(w => {
@@ -331,16 +496,23 @@
     const tones = t => ({ bad: C.red, good: C.green, info: C.gold, blue: C.blue }[t] || C.blue);
     headFonts(root);
     if (s.groups.some(g => g.x == null)) autoLayout(s);
+    const sortSvg = isSorting ? S('svg', { class: 'sort-layer', viewBox: `0 0 ${W} ${H}`, width: W, height: H }, root) : null;
+    const sortGlowId = sortSvg ? ensureSortGlow(sortSvg, `sortGlow${s.i}`) : null;
+    const sortTopo = isSorting ? sortTopology(s) : null;
 
-    s.groups.forEach(g => {
+    s.groups.forEach((g, idx) => {
       const HEAD = groupHead(s, g);
       const inside = Math.max(1, g.items.filter(it => !it.outside).length);
       const iw = g.row ? (g.w - 2 * PAD - (inside - 1) * GAP) / inside : g.w - 2 * PAD;
       const h = groupH(s, g);
+      const shape = isSorting ? sortShapeOf(g, sortTopo) : null;
+      const baseColor = shape === 'bin' ? C.gold : C.blue;
+      const sortNode = sortSvg ? buildSortGroup(sortSvg, g.x, g.y, g.w, h, HEAD, shape, baseColor, sortGlowId) : null;
       const el = D('grp', `<div class="gt">${esc(g.title)}</div>${g.sub ? `<div class="gs">${fmt(g.sub)}</div>` : ''}`, root);
       el.dataset.id = g.id;
+      if (shape) el.dataset.sortingShape = shape;
       Object.assign(el.style, { left: g.x + 'px', top: g.y + 'px', width: g.w + 'px', height: h + 'px' });
-      const G = groups[g.id] = { el, x: g.x, y: g.y, w: g.w, h, show: Infinity, tone: [], flash: [] };
+      const G = groups[g.id] = { id: g.id, el, x: g.x, y: g.y, w: g.w, h, show: Infinity, tone: [], flash: [], sortNode, sortStagger: idx * 0.14, dimFactor: 1, items: [] };
       let k = 0, o = 0;
       g.items.forEach(it => {
         const n = it.outside ? o++ : k++, w = iw;
@@ -351,17 +523,34 @@
         pel.dataset.id = it.id;
         const label = pel.querySelector('.plabel');
         if (label) label.style.color = tones(it.labelTone || it.tone || 'bad');
-        items[it.id] = { it, el: pel, label, x, y, w, h: IH, G, k: k + o, show: Infinity, fill: it.kind === 'slot' ? Infinity : -Infinity, tone: it.tone ? [{ t: -Infinity, v: it.tone }] : [], strike: Infinity, flash: [] };
+        const I = items[it.id] = { it, el: pel, label, x, y, w, h: IH, G, k: k + o, show: Infinity, fill: it.kind === 'slot' ? Infinity : -Infinity, tone: it.tone ? [{ t: -Infinity, v: it.tone }] : [], strike: Infinity, flash: [] };
+        G.items.push(I);
       });
     });
 
     const box = id => groups[id] || items[id];
+    const groupOf = id => groups[id] ? id : (items[id] ? items[id].G.id : null);
+    const rawFocus = [];
+    const addFocus = (t, ids) => {
+      if (!isSorting) return;
+      const gids = ids.map(groupOf).filter(Boolean);
+      if (gids.length) rawFocus.push({ t, ids: gids });
+    };
     (s.cues || []).forEach(c => {
-      if (c.do === 'show') c.ids.forEach((id, i) => { box(id).show = Math.min(box(id).show, c.t + i * (c.step || 0.12)); });
-      else if (c.do === 'tone') (c.ids || [c.id]).forEach(id => box(id).tone.push({ t: c.t, v: c.tone }));
-      else if (c.do === 'fill') c.ids.forEach((id, i) => { items[id].fill = Math.min(items[id].fill, c.t + i * (c.step || 0.12)); });
-      else if (c.do === 'strike') items[c.id].strike = c.t;
-      else if (c.do === 'fly') {
+      if (c.do === 'show') {
+        c.ids.forEach((id, i) => { box(id).show = Math.min(box(id).show, c.t + i * (c.step || 0.12)); });
+        if (c.t > s.start + 1.0) addFocus(c.t, c.ids);
+      } else if (c.do === 'tone') {
+        const ids = c.ids || [c.id];
+        ids.forEach(id => box(id).tone.push({ t: c.t, v: c.tone }));
+        addFocus(c.t, ids);
+      } else if (c.do === 'fill') {
+        c.ids.forEach((id, i) => { items[id].fill = Math.min(items[id].fill, c.t + i * (c.step || 0.12)); });
+        addFocus(c.t, c.ids);
+      } else if (c.do === 'strike') {
+        items[c.id].strike = c.t;
+        addFocus(c.t, [c.id]);
+      } else if (c.do === 'fly') {
         const a = items[c.from], b = items[c.to], dur = c.dur || 0.9;
         // A fly copies one value: the checker refuses a fly between two different texts, so the clone never renames.
         // The clone slides its text from where the source shows it to where the target will, so the landing never doubles letters.
@@ -371,6 +560,7 @@
         Object.assign(el.style, { height: a.h + 'px', paddingRight: '0px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' });
         flies.push({ a, b, el, t: c.t, dur, fade: !!c.fade, arc: c.arc || 60, pa: inset(a, a.it.text), pb: inset(b, b.it.text) });
         if (!c.fade) { b.fill = Math.min(b.fill, c.t + dur); b.flash.push({ t: c.t + dur }); if (b.it.kind !== 'slot') b.show = Math.min(b.show, c.t + dur); }
+        addFocus(c.t, [c.from, c.to]);
       } else if (c.do === 'arrow') {
         // An arrow relates two boxes: it draws from the source edge to the target edge, and nothing moves or changes text.
         const A = box(c.from), B = box(c.to), color = tones(c.tone || 'info');
@@ -385,15 +575,90 @@
         const bx = x2 - ux * HL, by = y2 - uy * HL;
         const svg = S('svg', { class: 'garrow', viewBox: `0 0 ${W} ${H}`, width: W, height: H }, root);
         Object.assign(svg.dataset, { from: c.from, to: c.to, x1: x1.toFixed(1), y1: y1.toFixed(1), x2: x2.toFixed(1), y2: y2.toFixed(1) });
-        const shaft = S('line', { class: 'shaft', x1, y1, x2: x1, y2: y1, stroke: color, 'stroke-width': 6, 'stroke-linecap': 'round' }, svg);
+        const shaft = S('line', { class: 'shaft', x1, y1, x2: x1, y2: y1, stroke: color, 'stroke-width': isSorting ? 3 : 6, 'stroke-linecap': 'round' }, svg);
+        const flow = isSorting ? S('line', { class: 'sort-flow', x1, y1, x2: x1, y2: y1, stroke: color, 'stroke-width': 2.6, 'stroke-dasharray': '6 14', 'stroke-linecap': 'round', opacity: 0.6 }, svg) : null;
         const head = S('polygon', { class: 'head', fill: color,
           points: [[x2, y2], [bx - uy * HW, by + ux * HW], [bx + uy * HW, by - ux * HW]].map(p => p.map(v => v.toFixed(1)).join(',')).join(' ') }, svg);
+        const tokens = isSorting
+          ? [0, 1 / 3, 2 / 3].map(offset => ({ g: makeSortToken(svg, color, c.tone === 'bad', sortGlowId), offset }))
+          : [];
+        const portRing = isSorting ? makeSortPortRing(svg, x2, y2, color) : null;
         let label = null;
         if (c.label) {
           label = D('galabel', fmt(c.label), root);
-          Object.assign(label.style, { left: (x1 + bx) / 2 + 'px', top: (y1 + by) / 2 - 14 + 'px', color, borderColor: color });
+          if (isSorting) {
+            const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+            const grpList = Object.values(groups);
+            const gFlare = G => (G.sortNode && G.sortNode.shape === 'diamond' ? 8 : 0);
+            const estW = measure(c.label, '600 18px Georgia, serif') + 26;
+            const hitsGrp = (lx, ly, lw, lh) => grpList.some(G => {
+              const fl = gFlare(G);
+              return lx < G.x + G.w + fl + 6 && lx + lw > G.x - fl - 6 && ly < G.y + G.h + 4 && ly + lh > G.y - 4;
+            });
+            if (Math.abs(uy) > 0.6) {
+              const rx = mx + 22;
+              const hitsRight = rx + estW > W - 36 || hitsGrp(rx, my - 18, estW, 36);
+              if (!hitsRight) {
+                Object.assign(label.style, { left: rx.toFixed(1) + 'px', top: my.toFixed(1) + 'px', transform: 'translate(0, -50%)', color, borderColor: color });
+              } else {
+                Object.assign(label.style, { left: (mx - 22).toFixed(1) + 'px', top: my.toFixed(1) + 'px', transform: 'translate(-100%, -50%)', color, borderColor: color });
+              }
+            } else {
+              let leftBound = 36, rightBound = W - 36;
+              const bandTop = my - 72, bandBot = my - 12;
+              grpList.forEach(G => {
+                const fl = gFlare(G);
+                if (G.y + G.h > bandTop && G.y < bandBot) {
+                  if (G.x + G.w + fl <= mx + 12) leftBound = Math.max(leftBound, G.x + G.w + fl + 10);
+                  if (G.x - fl >= mx - 12) rightBound = Math.min(rightBound, G.x - fl - 10);
+                }
+              });
+              const corridorW = rightBound - leftBound;
+              let placed = false;
+              if (corridorW < Math.min(estW, 130)) {
+                const ga = groups[groupOf(c.from)], gb = groups[groupOf(c.to)];
+                const lowerYs = [];
+                if (ga && gb) {
+                  const minBot = Math.min(ga.y + ga.h, gb.y + gb.h);
+                  const maxBot = Math.max(ga.y + ga.h, gb.y + gb.h);
+                  lowerYs.push(minBot + 10);
+                  if (maxBot !== minBot) lowerYs.push(maxBot + 10);
+                }
+                for (const candY of lowerYs) {
+                  if (candY + 36 > 864) continue;
+                  let lx = mx - estW / 2;
+                  grpList.forEach(G => {
+                    const fl = gFlare(G);
+                    if (candY < G.y + G.h + 4 && candY + 36 > G.y - 4) {
+                      if (G.x - fl >= mx - 12) lx = Math.min(lx, G.x - fl - 12 - estW);
+                      if (G.x + G.w + fl <= mx + 12) lx = Math.max(lx, G.x + G.w + fl + 12);
+                    }
+                  });
+                  lx = Math.max(36, Math.min(W - 36 - estW, lx));
+                  if (!hitsGrp(lx, candY, estW, 36)) {
+                    Object.assign(label.style, { left: (lx + estW / 2).toFixed(1) + 'px', top: candY.toFixed(1) + 'px', transform: 'translate(-50%, 0)', whiteSpace: 'nowrap', color, borderColor: color });
+                    placed = true;
+                    break;
+                  }
+                }
+              }
+              if (!placed) {
+                const cx = corridorW > 40 ? (leftBound + rightBound) / 2 : mx;
+                const style = { left: cx.toFixed(1) + 'px', top: (my - 22).toFixed(1) + 'px', transform: 'translate(-50%, -100%)', color, borderColor: color };
+                if (corridorW > 40 && corridorW < estW) {
+                  style.maxWidth = Math.max(70, Math.floor(corridorW)) + 'px';
+                  style.whiteSpace = 'normal';
+                  style.textAlign = 'center';
+                }
+                Object.assign(label.style, style);
+              }
+            }
+          } else {
+            Object.assign(label.style, { left: (x1 + bx) / 2 + 'px', top: (y1 + by) / 2 - 14 + 'px', color, borderColor: color });
+          }
         }
-        arrows.push({ svg, shaft, head, label, x1, y1, bx, by, t: c.t, until: c.until != null ? c.until : Infinity });
+        arrows.push({ svg, shaft, flow, head, tokens, portRing, label, x1, y1, bx, by, t: c.t, until: c.until != null ? c.until : Infinity });
+        addFocus(c.t, [c.from, c.to]);
       } else if (c.do === 'mark') {
         const B = box(c.id), tone = tones(c.tone || 'bad');
         const el = D('gmark', `${esc(c.text || '✗')}<i class="ring"></i>`, root);
@@ -402,6 +667,7 @@
         if (B.label) B.label.style.right = '42px';
         marks.push({ el, ring: el.querySelector('.ring'), t: c.t });
         B.flash.push({ t: c.t, color: tone });
+        addFocus(c.t, [c.id]);
       } else if (c.do === 'note') {
         const B = box(c.id), tone = tones(c.tone || 'info');
         const el = D('gnote', fmt(c.text), root);
@@ -410,6 +676,17 @@
         else if (c.side === 'above') Object.assign(el.style, { left: B.x + B.w / 2 + 'px', top: B.y - 20 + 'px', transform: 'translate(-50%,-100%)' });
         else Object.assign(el.style, { left: B.x + B.w / 2 + 'px', top: B.y + B.h + 20 + 'px', transform: 'translateX(-50%)' });
         notes.push({ el, t: c.t, until: c.until != null ? c.until : Infinity });
+      }
+    });
+
+    rawFocus.sort((a, b) => a.t - b.t);
+    const focusEvents = [];
+    rawFocus.forEach(ev => {
+      const prev = focusEvents[focusEvents.length - 1];
+      if (prev && ev.t - prev.t <= 0.15) {
+        ev.ids.forEach(id => prev.ids.add(id));
+      } else {
+        focusEvents.push({ t: ev.t, ids: new Set(ev.ids) });
       }
     });
 
@@ -426,18 +703,95 @@
       el.style.boxShadow = a > 0 ? `0 0 ${36 * a}px ${10 * a}px ${rgba(c, 0.6 * a)}` : '';
     };
     return t => {
+      let curFocus = null;
+      if (isSorting) {
+        for (let i = 0; i < focusEvents.length; i++) {
+          if (t >= focusEvents[i].t) curFocus = focusEvents[i];
+          else break;
+        }
+      }
+      const focusBlend = curFocus ? prog(t, curFocus.t, 0.35) : 0;
+
       Object.values(groups).forEach(G => {
-        const k = prog(t, G.show, 0.5);
-        G.el.style.opacity = k;
-        G.el.style.transform = `translateY(${lerp(20, 0, k)}px)`;
+        const showAt = G.show + (G.sortNode ? G.sortStagger : 0);
+        const k = prog(t, showAt, 0.5);
+        const dy = lerp(20, 0, k);
         const v = toneAt(G.tone, t);
-        G.el.style.borderColor = v ? tones(v) : '';
-        glow(G.el, G.flash, t, v ? tones(v) : C.blue);
+        if (G.sortNode) {
+          const sn = G.sortNode;
+          const col = v ? tones(v) : sn.baseColor;
+          const isActive = !!(curFocus && curFocus.ids.has(G.id));
+          const dimFactor = curFocus && !isActive ? lerp(1, 0.54, focusBlend) : 1;
+          G.dimFactor = dimFactor;
+          const lift = isActive ? lerp(1, 1.025, focusBlend) : 1;
+          const drawK = prog(t, showAt, 0.62);
+          G.el.style.borderColor = 'transparent';
+          G.el.style.opacity = (k * dimFactor).toFixed(4);
+          G.el.style.transform = `translateY(${dy.toFixed(2)}px) scale(${lift.toFixed(4)})`;
+          sn.g.setAttribute('opacity', (k * dimFactor).toFixed(4));
+          sn.g.setAttribute('data-sorting-active', isActive ? '1' : '0');
+          sn.g.setAttribute('data-sorting-draw', drawK.toFixed(3));
+          sn.g.setAttribute('transform', `translate(${sn.cx.toFixed(1)},${(sn.cy + dy).toFixed(2)}) scale(${lift.toFixed(4)}) translate(${(-sn.cx).toFixed(1)},${(-sn.cy).toFixed(1)})`);
+          const emptyBin = sn.shape === 'bin' && G.items.length > 0 && G.items.every(I => I.it.kind === 'slot' && t < I.fill);
+          sn.strokes.forEach(st => {
+            st.el.setAttribute('stroke', col);
+            if (st.isPort) return;
+            const L = st.len || (st.len = strokeLen(st.el));
+            if (L > 0 && drawK < 0.999) {
+              st.el.setAttribute('stroke-dasharray', `${L.toFixed(1)} ${L.toFixed(1)}`);
+              st.el.setAttribute('stroke-dashoffset', (L * (1 - drawK)).toFixed(2));
+            } else {
+              st.el.setAttribute('stroke-dasharray', sn.shape === 'bin' && emptyBin ? '9 7' : 'none');
+              st.el.setAttribute('stroke-dashoffset', '0');
+            }
+          });
+          if (sn.halo) {
+            sn.halo.setAttribute('stroke', col);
+            if (isActive && k > 0.05) {
+              const breath = 0.5 + 0.5 * Math.sin((t - curFocus.t) * 3.4);
+              sn.halo.setAttribute('opacity', (focusBlend * (0.28 + 0.36 * breath)).toFixed(3));
+              sn.halo.setAttribute('stroke-width', (8 + 5 * breath).toFixed(2));
+            } else {
+              sn.halo.setAttribute('opacity', '0');
+              sn.halo.setAttribute('stroke-width', '10');
+            }
+          }
+          if (sn.emblem && sn.emblemCenter) {
+            const [ecx, ecy] = sn.emblemCenter;
+            const dt = Math.max(0, t - s.start);
+            const ang = (dt * (isActive ? 42 : 14)) % 360;
+            const emScale = isActive ? 1 + 0.14 * Math.sin(dt * 4.5) : 1;
+            const emFill = isActive ? 0.32 + 0.24 * (0.5 + 0.5 * Math.sin(dt * 4.5)) : 0.28;
+            sn.emblem.setAttribute('stroke', col);
+            sn.emblem.setAttribute('fill', rgba(col, emFill));
+            sn.emblem.setAttribute('transform', `translate(${ecx.toFixed(1)},${ecy.toFixed(1)}) rotate(${ang.toFixed(2)}) scale(${emScale.toFixed(3)}) translate(${(-ecx).toFixed(1)},${(-ecy).toFixed(1)})`);
+          }
+        } else {
+          G.el.style.opacity = k;
+          G.el.style.transform = `translateY(${dy}px)`;
+          G.el.style.borderColor = v ? tones(v) : '';
+          glow(G.el, G.flash, t, v ? tones(v) : C.blue);
+        }
       });
       Object.values(items).forEach(I => {
-        const k = Math.min(prog(t, I.show, 0.4), prog(t, I.G.show, 0.5));
+        const gShow = I.G.show + (I.G.sortNode ? I.G.sortStagger : 0);
+        const k = Math.min(prog(t, I.show, 0.4), prog(t, gShow, 0.5));
         const filled = t >= I.fill;
-        I.el.style.opacity = I.it.kind === 'slot' && !filled ? k * 0.9 : k;
+        const dimFactor = I.G.sortNode ? (I.G.dimFactor || 1) : 1;
+        if (I.G.sortNode && I.G.sortNode.shape === 'bin') {
+          if (I.it.kind === 'slot' && I.fill < Infinity && filled) {
+            const fk = prog(t, I.fill, 0.55);
+            I.el.style.transform = `translateY(${lerp(-24, 0, easeOut(fk)).toFixed(2)}px) scale(${lerp(0.94, 1, easeOut(fk)).toFixed(3)})`;
+            I.el.style.opacity = (k * lerp(0.45, 1, fk) * dimFactor).toFixed(4);
+          } else {
+            const sk = prog(t, I.show, 0.55);
+            I.el.style.transform = `translateY(${lerp(-24, 0, easeOut(sk)).toFixed(2)}px)`;
+            I.el.style.opacity = ((I.it.kind === 'slot' && !filled ? k * 0.9 : k) * dimFactor).toFixed(4);
+          }
+        } else {
+          I.el.style.opacity = (I.it.kind === 'slot' && !filled ? k * 0.9 : k) * dimFactor;
+          if (isSorting) I.el.style.transform = '';
+        }
         I.el.classList.toggle('slot', I.it.kind === 'slot' && !filled);
         const struck = prog(t, I.strike, 0.35);
         const v = struck > 0 ? 'bad' : toneAt(I.tone, t);
@@ -463,10 +817,43 @@
       });
       arrows.forEach(R => {
         const o = Math.min(prog(t, R.t, 0.3), 1 - prog(t, R.until, 0.35)), k = prog(t, R.t, 0.5);
+        const ex = lerp(R.x1, R.bx, k), ey = lerp(R.y1, R.by, k);
         R.svg.style.opacity = o;
-        R.shaft.setAttribute('x2', lerp(R.x1, R.bx, k).toFixed(1));
-        R.shaft.setAttribute('y2', lerp(R.y1, R.by, k).toFixed(1));
+        R.shaft.setAttribute('x2', ex.toFixed(1));
+        R.shaft.setAttribute('y2', ey.toFixed(1));
+        if (R.flow) {
+          R.flow.setAttribute('x2', ex.toFixed(1));
+          R.flow.setAttribute('y2', ey.toFixed(1));
+          R.flow.style.strokeDashoffset = (-((t * 48) % 20)).toFixed(2);
+        }
         R.head.style.opacity = prog(t, R.t + 0.35, 0.15);
+        if (R.tokens && R.tokens.length) {
+          const active = t >= R.t + 0.35 && t < R.until && o > 0.01;
+          const speed = 0.52;
+          R.tokens.forEach(tok => {
+            if (!active) {
+              tok.g.setAttribute('opacity', 0);
+              tok.g.setAttribute('transform', `translate(${R.x1.toFixed(1)},${R.y1.toFixed(1)})`);
+              return;
+            }
+            const u = (((t - R.t) * speed + tok.offset) % 1 + 1) % 1;
+            const e = smooth(u);
+            const tx = lerp(R.x1, R.bx, e), ty = lerp(R.y1, R.by, e);
+            const edgeAlpha = Math.min(clamp(u / 0.12), clamp((1 - u) / 0.12));
+            tok.g.setAttribute('transform', `translate(${tx.toFixed(1)},${ty.toFixed(1)})`);
+            tok.g.setAttribute('opacity', (o * edgeAlpha).toFixed(3));
+          });
+          if (R.portRing) {
+            if (!active) {
+              R.portRing.setAttribute('opacity', '0');
+              R.portRing.setAttribute('r', '7');
+            } else {
+              const phase = (((t - R.t) * speed * 3) % 1 + 1) % 1;
+              R.portRing.setAttribute('r', lerp(6, 22, easeOut(phase)).toFixed(2));
+              R.portRing.setAttribute('opacity', (o * (1 - phase) * (1 - phase) * 0.9).toFixed(3));
+            }
+          }
+        }
         if (R.label) R.label.style.opacity = Math.min(prog(t, R.t + 0.3, 0.3), 1 - prog(t, R.until, 0.35));
       });
       marks.forEach(M => {

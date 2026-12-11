@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from prc.explainer.check import find_phrase, spoken
-from prc.explainer.speech import code_tokens, heard_as, speakable
+from prc.explainer.speech import code_tokens, heard_as, say_token, speakable
 
 
 @pytest.mark.parametrize(
@@ -13,19 +13,19 @@ from prc.explainer.speech import code_tokens, heard_as, speakable
     [
         ("the user gets s2e3.", "the user gets S 2 E 3."),
         ("Up next used to pick s1e1.", "Up next used to pick S 1 E 1."),
-        ("It preserves ErrNotExist.", "It preserves error, not exist."),
-        ("Now it returns ReadComposeError.", "Now it returns reed, compose error."),
-        ("Start at onComplete in note.ts.", "Start at on, complete in note dot T S."),
+        ("It preserves ErrNotExist.", "It preserves error not exist."),
+        ("Now it returns ReadComposeError.", "Now it returns reed compose error."),
+        ("Start at onComplete in note.ts.", "Start at on complete in note dot T S."),
         (
             "Start at select_next_episode in next_episode.py.",
             "Start at select next episode in next episode dot P Y.",
         ),
         ("A WELCOME10 code.", "A WELCOME 10 code."),
-        ("It reads parseYAMLFile.", "It reads parse, YAML file."),
-        ("Call __init__ then HTTPServer.", "Call init then HTTP, server."),
+        ("It reads parseYAMLFile.", "It reads parse YAML file."),
+        ("Call __init__ then HTTPServer.", "Call init then HTTP server."),
         ("Read state_ then _cfg.", "Read state then config."),
-        ("Catch os.ErrNotExist.", "Catch os, error not exist."),
-        ("Read self.cfg_path.", "Read self, config path."),
+        ("Catch os.ErrNotExist.", "Catch os error not exist."),
+        ("Read self.cfg_path.", "Read self config path."),
     ],
 )
 def test_code_names_become_words(text: str, said: str) -> None:
@@ -51,9 +51,17 @@ def test_brand_name_keeps_its_final_sound() -> None:
     assert code_tokens("Bare LinkedIn addresses gain HTTPS.") == ["LinkedIn"]
 
 
+def test_camel_case_identifiers_speak_without_mid_identifier_comma() -> None:
+    """Defect: blanket comma after words[0] made Kokoro pause inside camelCase names."""
+    assert say_token("bodyTargetOf") == "body target of"
+    assert say_token("FileStream") == "file stream"
+    assert say_token("defineHandler") == "define handler"
+    assert say_token("getValidationTarget") == "get validation target"
+
+
 def test_homograph_in_a_code_name_is_said_as_the_verb() -> None:
     """Defect: Kokoro said ReadComposeError with the past tense "red", heard as "red compose"."""
-    assert speakable("ReadComposeError") == "reed, compose error"
+    assert speakable("ReadComposeError") == "reed compose error"
     assert speakable("It read the file.") == "It read the file."
 
 

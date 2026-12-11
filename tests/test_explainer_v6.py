@@ -130,7 +130,10 @@ def test_identifier_speaks_as_one_unit_without_pause() -> None:
     assert say_token("trace_first_dm") == "trace first dm"
     assert say_token("google_doc_report") == "google doc report"
     assert "," not in say_token("match_names")
-    assert say_token("ErrNotExist") == "error, not exist"
+    assert say_token("ErrNotExist") == "error not exist"
+    assert say_token("bodyTargetOf") == "body target of"
+    assert say_token("FileStream") == "file stream"
+    assert say_token("defineHandler") == "define handler"
 
 
 def test_identifier_gap_check_uses_word_timestamps() -> None:
