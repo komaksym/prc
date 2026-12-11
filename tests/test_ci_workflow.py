@@ -21,13 +21,16 @@ def test_ci_workflow_file_exists() -> None:
 def test_ci_workflow_has_stable_names() -> None:
     text = read_workflow()
     assert "\n  ci:" in text, "the release verification job must stay named 'ci'"
+    assert "\n  infographic:" in text, "the PR infographic job must stay named 'infographic'"
     assert "\n  gate:" in text, "job name must stay 'gate' for the ruleset check"
 
 
 def test_gate_fails_when_ci_fails_or_is_cancelled() -> None:
     gate = read_workflow().split("\n  gate:", 1)[1]
     assert "if: always()" in gate, "a skipped gate counts as passing, so gate must always run"
-    assert "needs: [checks, ci]" in gate, "gate must wait for the shared checks and ci"
+    assert "needs: [checks, ci, infographic]" in gate, (
+        "gate must wait for the shared checks, ci, and infographic"
+    )
     assert "contains(needs.*.result, 'failure')" in gate
     assert "contains(needs.*.result, 'cancelled')" in gate
 
