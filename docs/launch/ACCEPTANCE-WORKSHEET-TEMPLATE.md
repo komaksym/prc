@@ -3,7 +3,7 @@
 Rebuild the local hub and worksheet with:
 
 ```sh
-python .audit/build-trustworthy-review.py artifacts/trustworthiness/2026-10-09/acceptance
+python scripts/build-trustworthy-review.py artifacts/trustworthiness/2026-10-09/acceptance
 ```
 
 The builder owns the review instructions. It writes both instruction sections into
