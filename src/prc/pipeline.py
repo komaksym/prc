@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import shutil
 import sys
@@ -20,6 +21,7 @@ from prc.explainer import render as explain_render
 from prc.explainer.check import verify_board
 from prc.explainer.evidence import load_beside
 from prc.explainer.page import render_page as render_explain_page
+from prc.explainer.review import review
 from prc.explainer.themes import DEFAULT_LOOK
 from prc.explainer.timing import estimate as estimate_seconds
 from prc.explainer.timing import predict as predict_seconds
@@ -29,7 +31,7 @@ from prc.freshness import FreshnessReport, StoredBasis, reconcile
 from prc.gitutil import GitError, list_paths, read_blob
 from prc.identity import PublicationKey, SemanticArtifactId, content_id, sha256_hex, to_jsonable
 from prc.model import PrRef
-from prc.presentation import infographic
+from prc.presentation import infographic, review_graphic
 from prc.presentation.build import build_document
 from prc.presentation.check import (
     check_document,
@@ -466,6 +468,7 @@ def _change_map_from_stored(stored: dict[str, object]) -> ChangeMap:
     tour = tuple(Step(s["kind"], tuple(s["focus"]), s["via"]) for s in raw_tour)
     return ChangeMap(
         pr=str(stored["pr"]),
+        oversized_tests_added=int(cast(Any, stored.get("oversized_tests_added", 0))),
         url=cast(Any, stored.get("url")),
         title=str(stored["title"]),
         author=str(stored["author"]),
@@ -548,6 +551,17 @@ def _publish_explain(work: Path, out: Path, *, failed_gate: bool = False) -> Pat
     return out
 
 
+def _artifact_receipt(path: Path) -> dict[str, object]:
+    """Filename receipt for run.json: byte count and sha256 of the staged file."""
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return {"bytes": size, "sha256": digest.hexdigest()}
+
+
 def run_explain(
     source: PullRequestSource,
     ref: PrRef,
@@ -560,6 +574,7 @@ def run_explain(
     git_dir: str | None = None,
     infographics: Sequence[Path] = (),
     look_name: str = DEFAULT_LOOK,
+    local_infographic: bool = False,
 ) -> ExplainResult:
     used, live_dict, change_map, repo = load_map_dict(source, ref, clock, policy, map_path)
     map_source = "stored" if map_path is not None else "live"
@@ -641,6 +656,14 @@ def run_explain(
             predicted = predict_seconds(board, backend)
         info_dir = work / "infographic"
         info_dir.mkdir(parents=True, exist_ok=True)
+        if local_infographic:
+            if board is None or infographics:
+                raise ExplainCheckError("Local infographic needs a board and no other PNG")
+            stops = review(board, used, directory)
+            info_brief = review_graphic.brief(used, board, stops)
+            local = info_dir / "local.png"
+            review_graphic.draw(info_brief, local)
+            infographics = [local]
         infographic.write_brief_json(info_brief, info_dir / "brief.json")
         records: list[dict[str, object]] = []
         published_path: Path | None = None
@@ -697,9 +720,16 @@ def run_explain(
                 rebuilt.get("brief"),
                 board,
                 infographic=published_path is not None,
+                disclosure=review_graphic.DISCLOSURE
+                if local_infographic
+                else infographic.DISCLOSURE,
             )
         )
 
+        artifacts = {
+            name: _artifact_receipt(work / name) if (work / name).is_file() else None
+            for name in ("board.json", "video.mp4", "page.html", "infographic.png")
+        }
         run = {
             "source": source.label,
             "pr": used["pr"],
@@ -708,16 +738,22 @@ def run_explain(
             "map_source": map_source,
             "board": str(board_path) if board_path else None,
             "check": check_detail,
+            "check_passed": check_passed,
             "voice": backend.name,
             "look": look_name,
             "estimate_seconds": round(estimate, 2),
             "predicted_seconds": round(predicted, 2),
+            "duration": round(duration, 2),
             "duration_seconds": round(duration, 2),
             "fps": explain_render.FPS,
             "page": str(page_out) if page_out else None,
             "comment": str(comment_md),
+            "artifacts": artifacts,
             "infographic": {
                 "status": info_status,
+                "verdict": (
+                    "pass" if published_path is not None else ("fail" if infographics else None)
+                ),
                 "published_sha256": published_sha,
                 "attempts": [
                     {key: record[key] for key in ("name", "sha256", "verdict")}

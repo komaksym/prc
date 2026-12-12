@@ -29,6 +29,7 @@ from prc.explainer.check import shown_files
 from prc.explainer.evidence import copy_shots
 from prc.explainer.highlight import TOKEN_CLASSES, _git_reader, git_blob_size, paint_map
 from prc.explainer.preflight import line_coverage
+from prc.explainer.review import review
 from prc.explainer.themes import DEFAULT_LOOK, look
 from prc.explainer.units import Unit, units
 from prc.explainer.units import key as unit_key
@@ -647,7 +648,7 @@ def reading_html(board: dict[str, Any], m: dict[str, Any], git_dir: str | None =
         if role in by_role
     )
     return (
-        "<section id='reading' class='pg-read'><h2>The reading path: every change, in order</h2>"
+        "<section id='reading' class='pg-read' tabindex='0' aria-label='Reading path'><h2>The reading path: every change, in order</h2>"
         f"<p class='rd-lead'>{len(known)} changed units. Each name opens its line on GitHub; "
         "each fold shows its changed lines.</p>" + sections + "</section>"
     )
@@ -749,6 +750,43 @@ def _json(value: Any) -> str:
     return json.dumps(value).replace("</", "<\\/")
 
 
+def _priorities(
+    board: dict[str, Any], m: dict[str, Any], link: LineLink, git_dir: str | None
+) -> str:
+    plan = review(board, m, Path(git_dir) if git_dir else None)
+    if not plan.stops:
+        return ""
+
+    def source(path: str, line: int) -> str:
+        url = html.escape(link(path, abs(line), line < 0))
+        return (
+            f"<a href='{url}' target='_blank' rel='noopener'><code>"
+            f"{html.escape(path)}:{abs(line)}</code></a>"
+        )
+
+    nav = []
+    cards = []
+    for i, stop in enumerate(plan.stops, 1):
+        title = html.escape(stop.title)
+        nav.append(f"<a href='#priority-{i}'>{i}. {title}</a>")
+        rows = "".join(_row(row, link, stop.path) for row in stop.excerpt)
+        scene = board["scenes"][stop.scene]
+        summary = _say_html([s["show"] if isinstance(s, dict) else s for s in scene.get("say", [])])
+        tests = " · ".join(source(path, n) for path, n in stop.tests)
+        cards.append(
+            f"<article id='priority-{i}'><button type='button' data-scene='{stop.scene}'>"
+            f"View scene {stop.scene + 1}</button><h3>{i}. {title}</h3>"
+            f"<p>{summary}</p>{source(stop.path, stop.line)}"
+            f"<div class='excerpt'><table class='hk'><tbody>{rows}</tbody></table></div>"
+            f"<p>Related test lines · {tests or 'No matching test line found'}</p></article>"
+        )
+    return (
+        "<section id='priorities'><h2>Review priorities</h2>"
+        f"<p>{plan.coverage}. <a href='#stage'>Watch the walkthrough</a></p>"
+        f"<nav>{''.join(nav)}</nav>{''.join(cards)}</section>"
+    )
+
+
 def render_page(
     board: dict[str, Any],
     m: dict[str, Any],
@@ -789,6 +827,7 @@ def render_page(
     body = (
         _header(m, has_video, has_info, theme.ink)
         + notice_html
+        + _priorities(board, m, link, git_dir)
         + "<main id='main' class='pg-main'><section class='pg-col'>"
         + "<div id='stage' class='emount pg-stage'><div id='scale' class='escale'></div></div>"
         + "<div class='pg-controls'><button id='prev' type='button'>Previous</button>"
