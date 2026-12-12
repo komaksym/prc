@@ -128,6 +128,69 @@ def _sorting_board() -> tuple[dict[str, Any], dict[str, Any]]:
     return m, board
 
 
+def test_authored_diagram_routes_and_copies_only_selected_blocks(tmp_path: Path) -> None:
+    from playwright.sync_api import sync_playwright
+
+    from prc.explainer.check import verify_board
+    from prc.explainer.render import render
+    from prc.explainer.voice import NoneBackend
+
+    m, board = _sorting_board()
+    scene = board["scenes"][1]
+    scene["diagram"] = {
+        "heading": "Which jobs run?",
+        "parts": [
+            {"kind": "streams", "x": 140, "y": 510, "colors": ["blue", "gold", "green", "text"]},
+            {"kind": "chip", "x": 890, "y": 510, "label": "Join", "color": "gold"},
+            {"kind": "flow", "path": "M1010 510H1240", "at": "checks each job"},
+            {
+                "kind": "selection",
+                "x": 1300,
+                "y": 360,
+                "count": 5,
+                "selected": [1, 3],
+                "copy": 1.5,
+                "label": "Pages",
+                "target": "Retry",
+            },
+            {"kind": "label", "x": 950, "y": 800, "text": "Slow path", "at": "routes failures"},
+        ],
+    }
+    render(board, m, verify_board(board, m), tmp_path, NoneBackend(), None, keys_only=True)
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        page.goto((tmp_path / "player.html").as_uri())
+        page.wait_for_function("window.ready === true")
+        page.evaluate("seek(window.BOARD.scenes[1].start + 1)")
+        diagram = page.locator(".scene").nth(1)
+        labels = diagram.text_content() or ""
+        assert "Which jobs run?" in labels
+        assert "compose loader" not in labels
+        slow = diagram.get_by_text("Slow path")
+        opacity = "el => getComputedStyle(el.parentNode).opacity"
+        assert slow.evaluate(opacity) == "0"
+        tokens = diagram.locator("[data-sorting-token]")
+        positions = """els => els.filter(e => Number(e.getAttribute('opacity')) > 0)
+            .map(e => e.getBoundingClientRect().x)"""
+        first = tokens.evaluate_all(positions)
+        assert len(first) >= 4
+        page.evaluate("seek(window.BOARD.scenes[1].start + 2.4)")
+        assert tokens.evaluate_all(positions) != first
+        page.evaluate("seek(window.BOARD.scenes[1].fade[0] - 0.1)")
+        assert slow.evaluate(opacity) == "1"
+        copies = diagram.locator("rect").evaluate_all(
+            """els => els.filter(e => e.getBoundingClientRect().y > 570
+                && +e.getAttribute('fill-opacity') > .5).map(e => e.getBoundingClientRect().x)"""
+        )
+        assert copies == [1380, 1540]
+        page.screenshot(path=tmp_path / "diagram.png")
+        page.evaluate("seek(window.BOARD.scenes[1].start + 1)")
+        assert tokens.evaluate_all(positions) == first
+        assert slow.evaluate(opacity) == "0"
+        browser.close()
+
+
 def test_sorting_look_registered_and_accepted_by_cli() -> None:
     assert "sorting" in LOOKS
     theme = look("sorting")

@@ -576,6 +576,157 @@
     }
   }
 
+  function diagram(s, root) {
+    const svg = S('svg', {width: W, height: H, viewBox: '0 0 1920 1080',
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round'}, root);
+    const jobs = [];
+    const time = at => {
+      if (typeof at !== 'string') return s.start + (at ?? 0);
+      const cue = s.cues.find(c => c.at === at);
+      if (!cue) throw new Error('Missing diagram cue: ' + at);
+      return cue.t;
+    };
+    const label = (layer, x, y, text, fill = C.text, size = 42) => {
+      S('text', {x, y, fill, 'font-size': size, 'text-anchor': 'middle'}, layer).textContent = text;
+    };
+    const reveal = (el, at) => jobs.push(t => el.setAttribute('opacity', prog(t, at, .55)));
+    const move = (el, x, y, at, duration) => jobs.push(t => {
+      const k = prog(t, at, duration);
+      el.setAttribute('transform', 'translate(' + k*x + ' ' + k*y + ')');
+    });
+    label(svg, 960, 198, s.diagram.heading, C.text, 64);
+    for (const part of s.diagram.parts) {
+      const {x = 0, y = 0, kind, delay = 0} = part;
+      const at = time(part.at) + delay;
+      const color = C[part.color] || C.blue;
+      const layer = S('g', {transform: 'translate(' + x + ' ' + y + ')'}, svg);
+      reveal(layer, at);
+      const path = (d, stroke = color, width = 5, fill = 'none') =>
+        S('path', {d, stroke, 'stroke-width': width, fill}, layer);
+      const box = (x, y, width, height, fill = color, opacity = .08, rx = 9) =>
+        S('rect', {x, y, width, height, rx, stroke: fill, 'stroke-width': 4,
+          fill, 'fill-opacity': opacity}, layer);
+      const flow = (d, start, duration, ink, count, gap) => {
+        const track = path(d, C.blue, 4);
+        track.setAttribute('opacity', .48);
+        const length = track.getTotalLength();
+        for (let i = 0; i < count; i++) {
+          const token = makeSortToken(layer, ink, false, null);
+          jobs.push(t => {
+            const u = (t - start - i*gap) / duration;
+            const p = track.getPointAtLength(clamp(u)*length);
+            token.setAttribute('transform', 'translate(' + p.x + ' ' + p.y + ') scale(1.65)');
+            token.setAttribute('opacity', clamp(12*Math.min(u, 1-u)));
+          });
+        }
+      };
+      if (part.label) label(layer, part.labelX ?? 0, part.labelY ?? -155, part.label, color);
+      switch (kind) {
+        case 'label':
+          label(layer, 0, 0, part.text, C[part.color], part.size);
+          break;
+        case 'flow':
+          flow(part.path, at + (part.wait ?? 0), part.duration ?? 1.5, color,
+            part.count ?? 3, part.gap ?? .43);
+          break;
+        case 'streams':
+          part.colors.forEach((ink, i) => {
+            const dy = (i - (part.colors.length-1)/2)*94;
+            const d = 'M0 0C90 0 70 ' + dy + ' 200 ' + dy + 'H370C510 ' + dy + ' 495 0 630 0';
+            flow(d, at + .5 + i*.16, 3.55, C[ink], 6, .7);
+          });
+          break;
+        case 'selection': {
+          const copy = time(part.copy);
+          for (let i = 0; i < part.count; i++) {
+            const x = i*80;
+            box(x, 0, 60, 95, color, .14);
+            reveal(box(x, 222, 60, 95, C.green, .05), copy);
+            if (!part.selected.includes(i)) continue;
+            reveal(box(x, 0, 60, 95, C.gold, .65), at + .47 + i*.22);
+            const tile = box(x, 0, 60, 95, C.gold, .65);
+            reveal(tile, copy);
+            move(tile, 0, 222, copy + .2 + i*.18, 1.38);
+          }
+          const target = S('g', {}, layer);
+          label(target, part.count*40 - 10, 395, part.target, C.green);
+          reveal(target, copy);
+          break;
+        }
+        case 'chip':
+          box(-95, -95, 190, 190, color, .08, 18);
+          box(-59, -59, 118, 118, color, .16);
+          for (let i = -60; i <= 60; i += 30) for (const side of [-1, 1]) {
+            path('M' + i + ' ' + side*95 + 'v' + side*23 + ' M' + side*95 + ' ' + i + 'h' + side*23, color, 6);
+          }
+          break;
+        case 'storage':
+          for (let j = 2; j >= 0; j--) {
+            const top = j*53;
+            path('M-116 ' + top + 'v52a116 31 0 0 0 232 0v-52', color, 5, C.bg);
+            S('ellipse', {cy: top, rx: 116, ry: 31, stroke: color, 'stroke-width': 5, fill: C.bg}, layer);
+            path('M-77 ' + (top+48) + 'h25', color, 7);
+          }
+          break;
+        case 'check':
+          path('M0 0l22 22 48 -55', C.green, 10);
+          break;
+        case 'message':
+          box(-119, -54, 238, 108, color, .06, 24);
+          path('M-80 54v31l45 -31');
+          [C.gold, C.blue, C.green].forEach((ink, i) => box(-76+56*i, -18, 36, 36, ink, .58));
+          break;
+        case 'filter':
+          path('M-118 -115H118L27 11V100L-27 127V11Z', color, 6, rgba(color, .09));
+          break;
+        case 'content':
+          box(-131, -56, 262, 112, color, .08, 27);
+          [179, 152, 105].forEach((w, i) => path('M-91 ' + (-24+i*24) + 'h' + w));
+          break;
+        case 'tool':
+          path('M-100 44l80 -80a51 51 0 0 1 62 -60l-33 33 33 33 33 -33a51 51 0 0 1 -60 62l-80 80Z',
+            color, 6, rgba(color, .16));
+          if (part.wrap != null) reveal(path('M-100 -93h-35v186h35 M85 -93h35v186h-35', C.gold, 7), time(part.wrap));
+          break;
+        case 'text':
+        case 'image':
+        case 'video':
+          box(-73, -48, 146, 96);
+          if (kind === 'text') path('M-47 -21h92M-47 0h92M-47 21h52');
+          if (kind === 'video') path('M-14 -25l42 25 -42 25Z', color, 4, color);
+          if (kind === 'image') {
+            path('M-59 30l38 -43 25 25 18 -17 38 35');
+            S('circle', {cx: 32, cy: -24, r: 9, fill: color}, layer);
+          }
+          break;
+        case 'pack':
+          box(-212, -115, 424, 230, color, .045, 20);
+          for (let i = 0; i < 16; i++) {
+            const col = i%4, row = Math.floor(i/4);
+            const tile = box(-187+104*col, -98+52*row, 60, 30, color, .4, 4);
+            move(tile, 15-34*col, 0, time(part.pack) + row*.24, 1.2);
+          }
+          reveal(box(118, -97, 58, 186, C.gold, .5), time(part.pack) + 1.37);
+          break;
+        case 'gate':
+          move(path('M0 -70V70', color, 10), 0, -91, time(part.open), .85);
+          break;
+        case 'bars':
+          part.widths.forEach((width, i) => {
+            const start = part.initial ?? 0;
+            const bar = box(i*(part.stagger ?? 0), i*part.step, start, part.height,
+              C[part.colors?.[i]] || color, .45, 4);
+            jobs.push(t => bar.setAttribute('width', lerp(start, width,
+              prog(t, at + (part.wait ?? 0) + i*part.gap, part.duration))));
+          });
+          break;
+        default:
+          throw new Error('Unknown diagram part: ' + kind);
+      }
+    }
+    return t => jobs.forEach(job => job(t));
+  }
+
   function operations(s, root) {
     const svg = S('svg', {width:W, height:H, viewBox:'0 0 1920 1080',
       'stroke-linecap':'round', 'stroke-linejoin':'round'}, root);
@@ -1315,17 +1466,18 @@
     const cap = D('ecap', null, root), foot = D('efoot', null, root), bar = D('ebar', null, root);
     if (sceneIndex == null) window.lint = [];
     const system = isSorting && !B.scenes.some(s => s.type === 'diff');
-    const shortLabels = system && B.scenes.some(shortScene);
+    const authored = s => !window.PRC && s.type === 'groups' && s.diagram;
+    const shortLabels = system && B.scenes.some(s => authored(s) || shortScene(s));
     const scenes = B.scenes
       .map((s, idx) => ({ s, idx }))
       .filter(x => sceneIndex == null || x.idx === sceneIndex)
       .map(({s, idx}) => {
         const r = D('scene', null, stage);
         if (shortLabels && s.type === 'list' && !s.code) {
-          s = {...s, items:s.items.map(it => ({...it, text:it.text.replace(/^test_/, '').replaceAll('_',' ')}))};
+          s = {...s, items:s.items.map(it => ({...it, text:it.short || it.text.replace(/^test_/, '').replaceAll('_',' ')}))};
         }
-        const compact = system && shortScene(s);
-        const maker = compact ? operations : MAKERS[s.type];
+        const compact = system && (authored(s) || shortScene(s));
+        const maker = compact ? (authored(s) ? diagram : operations) : MAKERS[s.type];
         return {s, root:r, compact, update:maker(s,r), after:idx ? B.scenes[idx-1].end : -Infinity};
       });
     const sentences = scenes.flatMap(sc => (sc.s.nocap ? [] : sc.s.sentences));
