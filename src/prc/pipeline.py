@@ -659,10 +659,10 @@ def run_explain(
         if local_infographic:
             if board is None or infographics:
                 raise ExplainCheckError("Local infographic needs a board and no other PNG")
-            stops = review(board, used)
-            info_brief = review_graphic.brief(used, stops)
+            stops = review(board, used, directory)
+            info_brief = review_graphic.brief(used, board, stops)
             local = info_dir / "local.png"
-            review_graphic.draw(stops, info_brief, local)
+            review_graphic.draw(info_brief, local)
             infographics = [local]
         infographic.write_brief_json(info_brief, info_dir / "brief.json")
         records: list[dict[str, object]] = []

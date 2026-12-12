@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from prc.changemap import parse_hunks
 from prc.explainer.check import shown_files
 from prc.explainer.preflight import cited_refs
+from prc.gitutil import GitError, unified_diff
+
+Ref = tuple[str, int]
+Changes = dict[Ref, tuple[list[dict[str, Any]], int]]
 
 
 @dataclass(frozen=True)
@@ -35,9 +40,56 @@ class Review:
         return f"{scope} · Scenes cite {self.cited} of {self.total} changed files"
 
 
-def review(board: dict[str, Any], m: dict[str, Any]) -> Review:
+def _input_source(
+    board: dict[str, Any],
+    m: dict[str, Any],
+    repo: Path | None,
+    scene: dict[str, Any],
+    files: dict[str, Any],
+    changed: Changes,
+    refs: list[Ref],
+) -> Ref | None:
+    cites = scene.get("cite", [])
+    groups = scene.get("groups", [])
+    if not groups or not cites or files.get(refs[0][0], {}).get("kind") != "test":
+        return None
+    name = cites[0]["match"]
+    if not name.isidentifier():
+        return None
+    token = re.compile(rf"\b{re.escape(name)}\b")
+    for entry in board.get("reading", []):
+        if not token.search(entry["say"]) or groups[0]["title"].lower() not in entry["say"].lower():
+            continue
+        for unit in entry["units"]:
+            path = unit.split("::")[0]
+            file = files.get(path)
+            if not file or file["kind"] == "test":
+                continue
+            hunks = file.get("hunks", [])
+            if not hunks and repo and file["kind"] == "opaque":
+                try:
+                    diff = unified_diff(repo, f"{m['base_sha']}:{path}", f"{m['head_sha']}:{path}")
+                except GitError:
+                    continue
+                hunks = [asdict(h) for h in parse_hunks(diff)]
+            for hunk in hunks:
+                rows = list(hunk["lines"])
+                for pos, row in enumerate(rows):
+                    if row["op"] == "+" and token.search(row["text"]):
+                        ref = path, row["new"]
+                        changed[ref] = rows, pos
+                        return ref
+    for ref in refs:
+        if ref in changed and files[ref[0]]["kind"] == "code":
+            rows, pos = changed[ref]
+            if token.search(rows[pos]["text"]):
+                return ref
+    return None
+
+
+def review(board: dict[str, Any], m: dict[str, Any], repo: Path | None = None) -> Review:
     files = {f["path"]: f for f in m.get("files", [])}
-    changed = {
+    changed: Changes = {
         (path, -row["old"] if row["op"] == "-" else row["new"]): (hunk["lines"], n)
         for path, file in files.items()
         for hunk in file.get("hunks", [])
@@ -48,6 +100,12 @@ def review(board: dict[str, Any], m: dict[str, Any]) -> Review:
     seen: set[str] = set()
     symbols = {(s["path"], s["qualname"].rsplit(".", 1)[-1]) for s in m.get("symbols", [])}
     test_calls: dict[str, dict[str, int]] = {}
+    listed_tests = []
+    for ref in sorted(cited_refs(board)):
+        if ref in changed and ref[1] > 0 and files[ref[0]].get("kind") == "test":
+            rows, pos = changed[ref]
+            if match := re.search(r"\b(test_\w+)\s*\(", rows[pos]["text"]):
+                listed_tests.append((match[1], ref))
     for (path, line), (rows, pos) in changed.items():
         if line > 0 and files[path].get("kind") == "test":
             for name in re.findall(r"\b(\w+)\s*\(", rows[pos]["text"]):
@@ -58,16 +116,24 @@ def review(board: dict[str, Any], m: dict[str, Any]) -> Review:
         rank = {ref: i for i, ref in enumerate(order)}
         ordered = sorted(refs, key=lambda ref: (rank.get(f"{ref[0]}:{ref[1]}", len(rank)), ref))
         tests = [(p, n) for p, n in ordered if p in files and files[p].get("kind") == "test"]
-        for cite in scene.get("cite", []):
-            name = cite.get("match")
-            if (cite["line"].rsplit(":", 1)[0], name) not in symbols:
-                continue
-            for test, n in test_calls.get(name, {}).items():
-                if all(p != test for p, _ in tests):
-                    tests.append((test, n))
+        primary = _input_source(board, m, repo, scene, files, changed, ordered)
+        if primary:
+            ordered.insert(0, primary)
         for path, line in ordered:
             if (path, line) not in changed or path in seen or (path, line) in tests:
                 continue
+            for cite in scene.get("cite", []):
+                if cite["line"].rsplit(":", 1)[0] != path:
+                    continue
+                name = cite["match"]
+                if name.isidentifier() and "_" in name.strip("_"):
+                    for test_name, ref in listed_tests:
+                        if f"_{name.strip('_')}_" in f"_{test_name}_" and ref not in tests:
+                            tests.append(ref)
+                if (path, name) in symbols:
+                    for test, n in test_calls.get(name, {}).items():
+                        if all(p != test for p, _ in tests):
+                            tests.append((test, n))
             groups = scene.get("groups", [])
             title = (
                 " · ".join(g["title"] for g in groups[:2]) or scene.get("label") or Path(path).name
@@ -83,7 +149,7 @@ def review(board: dict[str, Any], m: dict[str, Any]) -> Review:
                     tuple(tests),
                     file.get("added", 0),
                     file.get("removed", 0),
-                    rows[max(0, hit - 4) : hit + 6],
+                    rows[max(0, hit - 4) : hit + 12],
                 )
             )
             seen.add(path)

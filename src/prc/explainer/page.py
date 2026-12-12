@@ -750,8 +750,10 @@ def _json(value: Any) -> str:
     return json.dumps(value).replace("</", "<\\/")
 
 
-def _priorities(board: dict[str, Any], m: dict[str, Any], link: LineLink) -> str:
-    plan = review(board, m)
+def _priorities(
+    board: dict[str, Any], m: dict[str, Any], link: LineLink, git_dir: str | None
+) -> str:
+    plan = review(board, m, Path(git_dir) if git_dir else None)
     if not plan.stops:
         return ""
 
@@ -825,7 +827,7 @@ def render_page(
     body = (
         _header(m, has_video, has_info, theme.ink)
         + notice_html
-        + _priorities(board, m, link)
+        + _priorities(board, m, link, git_dir)
         + "<main id='main' class='pg-main'><section class='pg-col'>"
         + "<div id='stage' class='emount pg-stage'><div id='scale' class='escale'></div></div>"
         + "<div class='pg-controls'><button id='prev' type='button'>Previous</button>"

@@ -9,6 +9,137 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from prc.explainer.review import review
+from prc.presentation import review_graphic
+
+
+def test_leading_test_input_finds_adapter_instead_of_incidental_alias(tmp_path: Path) -> None:
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    (tmp_path / "loader.py").write_text("config = {}\n")
+    git("add", "loader.py")
+    git("-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "loader.py").write_text('config = {}\nif key == "format_x":\n    adapt()\n')
+    git("-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qam", "head")
+    source = {
+        "base_sha": base,
+        "head_sha": git("rev-parse", "HEAD"),
+        "files": [
+            {"path": "loader.py", "kind": "opaque", "hunks": []},
+            {
+                "path": "alias.py",
+                "kind": "code",
+                "hunks": [{"lines": [{"op": "+", "new": 4, "text": "Alias = Other"}]}],
+            },
+            {
+                "path": "mapping.rs",
+                "kind": "code",
+                "hunks": [{"lines": [{"op": "+", "new": 9, "text": '("format_x", "existing")'}]}],
+            },
+            {
+                "path": "test_loader.py",
+                "kind": "test",
+                "hunks": [{"lines": [{"op": "+", "new": 6, "text": "def test_format_x():"}]}],
+            },
+        ],
+    }
+    board = {
+        "reading": [{"say": "Loader converts format_x", "units": ["loader.py"]}],
+        "scenes": [
+            {
+                "type": "groups",
+                "groups": [{"title": "Loader"}],
+                "cite": [
+                    {"line": "test_loader.py:6", "match": "format_x"},
+                    {"line": "alias.py:4", "match": "Alias"},
+                    {"line": "mapping.rs:9", "match": "existing"},
+                ],
+            }
+        ],
+    }
+    fallback = review(board, source).stops[0]
+    assert (fallback.path, fallback.line) == ("mapping.rs", 9)
+    stop = review(board, source, tmp_path).stops[0]
+    assert (stop.path, stop.line, stop.tests) == ("loader.py", 2, (("test_loader.py", 6),))
+    assert any(line["text"] == "    adapt()" for line in stop.excerpt)
+
+
+def test_only_selected_component_contributes_related_tests() -> None:
+    def file(path: str, kind: str, *lines: str) -> dict[str, object]:
+        return {
+            "path": path,
+            "kind": kind,
+            "hunks": [
+                {"lines": [{"op": "+", "new": i, "text": text} for i, text in enumerate(lines, 1)]}
+            ],
+        }
+
+    source = {
+        "files": [
+            file("scores.py", "code", "def score():", "import sparse_layout"),
+            file("gate.py", "code", "def gate():"),
+            file("test_gate.py", "test", "assert gate()"),
+            file("test_scores.py", "test", "def test_sparse_layout_matches_reference():"),
+        ],
+        "symbols": [{"path": "gate.py", "qualname": "gate"}],
+    }
+    scene = {
+        "type": "groups",
+        "cite": [
+            {"line": "scores.py:1", "match": "score"},
+            {"line": "scores.py:2", "match": "sparse_layout"},
+            {"line": "gate.py:1", "match": "gate"},
+        ],
+    }
+    tests = {
+        "type": "list",
+        "items": [{"cite": "test_scores.py:1", "text": "test_sparse_layout_matches_reference"}],
+    }
+    assert review({"scenes": [scene, tests]}, source).stops[0].tests == (("test_scores.py", 1),)
+    assert review({"scenes": [scene]}, source).stops[0].tests == ()
+
+
+def test_overview_follows_cues_and_reports_uncited_sensitive_files() -> None:
+    source = {
+        "title": "Handle retries",
+        "files": [
+            {"path": "queue.py", "hunks": [{"lines": [{"op": "+", "new": 11, "text": "retry()"}]}]},
+            {"path": "infra/main.tf", "sensitive": "Docker or infrastructure"},
+        ],
+    }
+    board = {
+        "scenes": [
+            {
+                "type": "groups",
+                "cite": [{"line": "queue.py:11", "match": "retry"}],
+                "groups": [
+                    {"id": "b", "title": "Worker", "sub": "Runs the job", "items": []},
+                    {"id": "a", "title": "Queue", "sub": "Holds jobs", "items": [{"id": "job"}]},
+                    {"id": "c", "title": "Archive", "sub": "Stores results", "items": []},
+                ],
+                "cues": [{"do": "arrow", "from": "job", "to": "b", "label": "retry"}],
+            },
+            {"type": "outro", "l1": "Workers retry jobs."},
+        ],
+    }
+    info = review_graphic.brief(source, board, review(board, source))
+    assert [(r.source, r.target) for r in info.relations] == [("Queue", "Worker")]
+    text = "\n".join(line.text for line in info.lines)
+    assert "Partial coverage" in text and "1 of 2 changed files" in text
+    assert "Docker or infrastructure" in text and "infra/main.tf" in text
+    assert "queue.py:11" in text
+    assert "safe" not in text.lower()
+
+
+def test_overview_without_source_or_flow_does_not_invent_evidence() -> None:
+    board = {"scenes": [{"type": "title", "say": ["Read the new guide."]}]}
+    source = {"title": "Update docs", "files": [{"path": "guide.txt"}]}
+    info = review_graphic.brief(source, board, review(board, source))
+    assert not info.relations
+    assert "Read the new guide." in [line.text for line in info.lines]
+    assert any("No changed source lines cited" in line.text for line in info.lines)
 
 
 def test_related_test_requires_a_matching_call_and_uses_the_changed_line() -> None:
@@ -81,6 +212,12 @@ def test_local_review_bundle(tmp_path: Path) -> None:
     )
     brief = json.loads((out / "infographic/brief.json").read_text())
     assert any("changed files" in line["text"] for line in brief["lines"])
+    text = "\n".join(line["text"] for line in brief["lines"])
+    assert "Discount codes now apply at checkout, before tax." in text
+    assert "subtotal only" in text and "discount plus tax" in text
+    assert "CI workflow" in text and "ci.yml" in text
+    assert "cart.py:14" in text and "test_cart.py:9" in text
+    assert not brief["relations"]
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         page = browser.new_page()

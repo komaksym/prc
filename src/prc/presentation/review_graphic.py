@@ -1,83 +1,148 @@
-"""Render the selected review stops locally, with the same OCR gate as supplied PNGs."""
+"""Draw an example from the checked board and point reviewers to the diff."""
 
 from __future__ import annotations
 
 import html
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 from prc.explainer.review import Review
-from prc.presentation.infographic import BriefLine, InfographicBrief
+from prc.presentation import card
+from prc.presentation.infographic import BriefLine, InfographicBrief, Relation
 
 DISCLOSURE = "Generated locally by PRC"
 
 
-def brief(m: dict[str, Any], review: Review) -> InfographicBrief:
-    title = str(m["title"]).replace("`", "")
-    lines = [BriefLine("headline", title), BriefLine("subtitle", "Where to review")]
-    for stop in review.stops:
-        lines.extend(
-            (
-                BriefLine("panel", stop.title),
-                BriefLine("item", Path(stop.path).name),
-                BriefLine("row", f"{stop.added} added   {stop.removed} removed"),
-            )
-        )
-    if not review.stops:
-        lines.append(BriefLine("label", "No changed source lines cited"))
-    lines.extend(
-        (
-            BriefLine("legend", "Line changes per file"),
-            BriefLine("footer", review.coverage),
-            BriefLine("note", DISCLOSURE),
-        )
+def _example(board: dict[str, Any]) -> tuple[list[dict[str, Any]], tuple[Relation, ...]]:
+    scenes = [s for s in board["scenes"] if s.get("groups")]
+    if not scenes:
+        return [], ()
+    scene = next(
+        (s for s in scenes if s["groups"][0].get("sub", "").lower().startswith("after ")),
+        scenes[0],
     )
-    return InfographicBrief(title, tuple(lines), mode="review")
+    groups = {g["id"]: g for g in scene["groups"]}
+    owners = {item["id"]: g["id"] for g in groups.values() for item in g.get("items", [])}
+    path: list[str] = []
+    for cue in scene.get("cues", []):
+        if cue.get("do") not in ("arrow", "fly"):
+            continue
+        a, b = (owners.get(cue[k], cue[k]) for k in ("from", "to"))
+        if a not in groups or b not in groups or a == b or b in path:
+            continue
+        if not path:
+            path.append(a)
+        if path[-1] == a:
+            path.append(b)
+        if len(path) == 3:
+            break
+    if not path:
+        return list(groups.values())[:3], ()
+    nodes = [groups[key] for key in path]
+    links = tuple(Relation(a["title"], b["title"], "flow") for a, b in pairwise(nodes))
+    return nodes, links
 
 
-def draw(review: Review, info: InfographicBrief, path: Path) -> None:
+def brief(m: dict[str, Any], board: dict[str, Any], review: Review) -> InfographicBrief:
+    title = card.headline(m, board).replace("`", "")
+    lines = [BriefLine("headline", title)]
+    groups, links = _example(board)
+    if groups:
+        lines.append(
+            BriefLine("legend", "One path through the change" if links else "What changes")
+        )
+        for group in groups:
+            lines.append(BriefLine("node", group["title"]))
+            lines.append(BriefLine("item", group["sub"]))
+    lines.append(BriefLine("label", "Where to review"))
+    risks = card.risky(m) or card.risky(m, {"files": m.get("files", [])})
+    prompts = [(f"Inspect {r.reason}", r.path) for r in risks[:1]]
+    for stop in sorted(review.stops, key=lambda s: not s.tests):
+        if risks and stop.path == risks[0].path:
+            continue
+        scene = board["scenes"][stop.scene]
+        ref = f"{stop.path}:{stop.line}"
+        match = next((c["match"] for c in scene.get("cite", []) if c["line"] == ref), "")
+        subject = (
+            match
+            if match.isidentifier() and not match.startswith("_")
+            else stop.title.split(" · ")[0]
+        )
+        evidence = f"{Path(stop.path).name}:{abs(stop.line)}"
+        if stop.line < 0:
+            evidence = "base " + evidence
+        if stop.tests:
+            test, line = stop.tests[0]
+            evidence += f"  with  {Path(test).name}:{line}"
+        prompts.append((f"{'Verify' if stop.tests else 'Trace'} {subject}", evidence))
+        if len(prompts) == 3:
+            break
+    for action, evidence in prompts:
+        lines.extend((BriefLine("panel", action), BriefLine("row", evidence)))
+    if not review.stops:
+        lines.append(BriefLine("chip", "No changed source lines cited"))
+    lines.extend((BriefLine("footer", review.coverage), BriefLine("note", DISCLOSURE)))
+    return InfographicBrief(title, tuple(lines), links, mode="review")
+
+
+def draw(info: InfographicBrief, path: Path) -> None:
     from playwright.sync_api import sync_playwright
 
-    labels = iter(html.escape(line.text) for line in info.lines)
-    content = f"<h1>{next(labels)}</h1><h2>{next(labels)}</h2>"
-    largest = max((s.added + s.removed for s in review.stops), default=0) or 1
-    for stop in review.stops:
-        added, removed = stop.added / largest, stop.removed / largest
-        content += (
-            f"<section><div>{next(labels)}</div><code>{next(labels)}</code>"
-            f"<aside><div>{next(labels)}</div><figure>"
-            f"<i style='width:{added:.4%}'></i><b style='width:{removed:.4%}'></b>"
-            "</figure></aside></section>"
-        )
-    if not review.stops:
-        content += f"<section>{next(labels)}</section>"
-    content += f"<p>{next(labels)}</p><footer>{next(labels)}<span>{next(labels)}</span></footer>"
+    def labels(role: str) -> list[str]:
+        return [html.escape(line.text) for line in info.lines if line.role == role]
+
+    def single(role: str) -> str:
+        return labels(role)[0]
+
+    content = f"<h1>{single('headline')}</h1>"
+    if labels("node"):
+        content += f"<h2>{single('legend')}</h2><main>"
+        for i, (name, detail) in enumerate(zip(labels("node"), labels("item"), strict=True)):
+            if i:
+                content += "<i></i>" if info.relations else "<div></div>"
+            content += f"<section><strong>{name}</strong><p>{detail}</p></section>"
+        content += "</main>"
+    content += f"<h2>{single('label')}</h2>"
+    for action, evidence in zip(labels("panel"), labels("row"), strict=True):
+        content += f"<article><b>{action}</b><code>{evidence}</code></article>"
+    if labels("chip"):
+        content += f"<p>{single('chip')}</p>"
+    content += f"<footer>{single('footer')}<span>{single('note')}</span></footer>"
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1920, "height": 1080})
         page.set_content(
             """<!doctype html><meta charset="utf-8"><style>
             * { box-sizing:border-box; margin:0 }
-            body { background:#06090e; color:#f8fafc; font:34px Arial; padding:68px 90px }
-            h1 { font:64px Georgia; margin-bottom:30px }
-            h2 { font:42px Georgia; color:#58c4dd; margin-bottom:24px }
-            section { height:126px; border-top:2px solid #354050; display:grid;
-              grid-template-columns:42% 34% 24%; align-items:center }
-            code { color:#f0c65a; font:30px Menlo,monospace }
-            aside { font:30px Arial }
-            figure { display:flex; background:#253344; height:15px; margin-top:14px }
-            i { background:#83c167 } b { background:#fc6255 }
-            p { margin-top:16px; text-align:right; color:#bcd2e0; font-size:29px }
-            footer { position:absolute; bottom:65px; left:90px; right:90px;
-              display:flex; justify-content:space-between; color:#58c4dd }
-            span { color:#bccad7; font-size:28px }
-            h1, section>div, code { white-space:nowrap; padding-right:22px }
+            body { background:#f6f9fa; color:#10293e; font:34px Arial; padding:60px 94px }
+            h1 { font: bold 64px/1.12 Georgia; height:148px; text-wrap:balance }
+            h2 { font: bold 34px Arial; color:#106955; margin:18px 0 25px }
+            main { display:flex; align-items:center; margin-bottom:55px }
+            section { flex:1; min-width:0; text-align:center; border:5px solid #146865;
+              background:#e4f4ef; padding:34px 14px; border-radius:18px }
+            section:nth-child(3) { border-color:#245488; background:#e3effb }
+            strong { display:block; font-size:42px; margin-bottom:16px }
+            p { color:#284560; font-size:33px }
+            i, main>div { width:128px }
+            i { height:6px; background:#146865; position:relative }
+            i:after { content:""; position:absolute; right:0; top:-11px;
+              border:14px solid transparent; border-left:24px solid #146865; border-right:0 }
+            article { height:101px; border-top:2px solid #b2c8ce; align-items:center;
+              display:grid; grid-template-columns:45% 55% }
+            b { padding-right:25px; font:37px Georgia }
+            code { font:32px Menlo,monospace; color:#214f7a; text-align:right }
+            footer { position:absolute; bottom:0; left:0; right:0; padding:37px 94px;
+              display:flex; justify-content:space-between; color:white; background:#14384e }
+            span { color:#d5e7ee; font-size:30px }
+            strong, p, b, code { white-space:nowrap; min-width:0 }
         </style>"""
             + content
         )
         page.evaluate("""() => {
-          for (const e of document.querySelectorAll('h1, section>div, code')) {
-            while (e.scrollWidth > e.clientWidth && parseFloat(getComputedStyle(e).fontSize) > 20)
+          for (const e of document.querySelectorAll('h1, strong, p, b, code')) {
+            while ((e.scrollWidth > e.clientWidth || e.scrollHeight > e.clientHeight)
+                   && parseFloat(getComputedStyle(e).fontSize) > 20)
               e.style.fontSize = (parseFloat(getComputedStyle(e).fontSize) - 1) + 'px';
           }
         }""")
