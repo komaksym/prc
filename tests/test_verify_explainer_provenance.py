@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "verify_explainer_provenance.py"
@@ -59,7 +64,16 @@ def _make_explainer(
         json.dumps({"scenes": scenes or [{"type": "title"}, {"type": "groups"}]}),
         encoding="utf-8",
     )
-    (out / "run.json").write_text(json.dumps(_valid_run()), encoding="utf-8")
+    run = _valid_run()
+    run["artifacts"] = {
+        path.name: {
+            "bytes": path.stat().st_size,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+        for path in out.iterdir()
+    }
+    run["infographic"]["published_sha256"] = run["artifacts"]["infographic.png"]["sha256"]
+    (out / "run.json").write_text(json.dumps(run), encoding="utf-8")
     return out
 
 
@@ -69,9 +83,10 @@ def _edit_run(out: Path, **changes: Any) -> None:
     (out / "run.json").write_text(json.dumps(run), encoding="utf-8")
 
 
-def _run_verifier(*args: str) -> subprocess.CompletedProcess[str]:
+def _run_verifier(*args: str, probe: bool = False) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(SCRIPT), *args],
+        env=None if probe else {**os.environ, "PATH": ""},
         capture_output=True,
         text=True,
         check=False,
@@ -86,6 +101,34 @@ def _failures(result: subprocess.CompletedProcess[str]) -> str:
     receipt = _receipt(result)
     assert receipt["status"] == "FAIL"
     return "\n".join(receipt["failures"])
+
+
+@pytest.mark.parametrize("name", ["board.json", "page.html", "infographic.png", "video.mp4"])
+def test_changed_artifact_rejected(tmp_path: Path, name: str) -> None:
+    out = _make_explainer(tmp_path)
+    path = out / name
+    data = path.read_bytes()
+    path.write_bytes(data.swapcase() if name != "board.json" else data.replace(b"title", b"other"))
+    assert name in _failures(_run_verifier(str(out)))
+
+
+def test_missing_receipts_rejected(tmp_path: Path) -> None:
+    out = _make_explainer(tmp_path)
+    _edit_run(out, artifacts={})
+    assert "board.json" in _failures(_run_verifier(str(out)))
+
+
+@pytest.mark.skipif(not shutil.which("ffprobe"), reason="requires ffprobe")
+def test_corrupt_video_cannot_fall_back_to_recorded_duration(tmp_path: Path) -> None:
+    out = _make_explainer(tmp_path)
+    assert "ffprobe" in _failures(_run_verifier(str(out), probe=True))
+
+
+def test_duration_limit_and_override(tmp_path: Path) -> None:
+    out = _make_explainer(tmp_path)
+    _edit_run(out, duration=120.1, duration_seconds=120.1)
+    assert "120.0" in _failures(_run_verifier(str(out)))
+    assert _run_verifier(str(out), "--max-seconds", "150").returncode == 0
 
 
 def test_valid_prc_explain_output_passes(tmp_path: Path) -> None:
@@ -125,7 +168,7 @@ def test_missing_run_json_rejects_standalone_skia_drift(tmp_path: Path) -> None:
 
 
 def test_duration_395_8_rejects_six_minute_drift(tmp_path: Path) -> None:
-    """2026-12-12: the standalone Skia cut ran 6m36s (395.8s), far past the 150s budget."""
+    """The standalone Skia cut ran 6m36s (395.8s)."""
     out = _make_explainer(tmp_path / "out")
     _edit_run(out, duration=395.8, duration_seconds=395.8)
 
@@ -134,7 +177,7 @@ def test_duration_395_8_rejects_six_minute_drift(tmp_path: Path) -> None:
     assert result.returncode != 0
     failures = _failures(result)
     assert "395.8" in failures
-    assert "150.0" in failures
+    assert "120.0" in failures
 
 
 def test_non_sorting_look_rejects_cream_paper_drift(tmp_path: Path) -> None:
