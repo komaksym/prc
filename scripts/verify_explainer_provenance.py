@@ -2,7 +2,7 @@
 """Verify a PR explainer came from PRC's own `prc explain` pipeline.
 
 Requires `run.json`/`board.json` provenance, the three artifacts, the
-`sorting` look, Kokoro narration, a 30.0-150.0s video, and (in System View
+`sorting` look, Kokoro narration, a 30.0-120.0s video, and (in System View
 mode) zero `diff` scenes. Exit 0 prints a JSON PASS summary; exit 1 prints a
 JSON FAIL summary naming each failed check.
 """
@@ -10,6 +10,7 @@ JSON FAIL summary naming each failed check.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -22,8 +23,8 @@ from typing import Any
 DEFAULT_LOOK = "sorting"
 DEFAULT_VOICE = "kokoro"
 DEFAULT_MIN_SECONDS = 30.0
-DEFAULT_MAX_SECONDS = 150.0
-ARTIFACTS = ("video.mp4", "page.html", "infographic.png")
+DEFAULT_MAX_SECONDS = 120.0
+ARTIFACTS = ("board.json", "video.mp4", "page.html", "infographic.png")
 LOOK_RE = re.compile(r"--prc-look\s*:\s*([A-Za-z0-9_-]+)|data-look\s*=\s*[\"']([^\"']+)[\"']")
 
 
@@ -170,12 +171,29 @@ def verify_provenance(
     run = _load_json(out_dir / "run.json", failures)
     board = _load_json(out_dir / "board.json", failures)
 
+    receipts = run.get("artifacts") if run else None
     for name in ARTIFACTS:
         artifact = out_dir / name
         if not artifact.is_file():
             failures.append(f"missing artifact: {name}")
         elif artifact.stat().st_size == 0:
             failures.append(f"empty artifact: {name}")
+        elif run is not None:
+            receipt = receipts.get(name) if isinstance(receipts, dict) else None
+            if not isinstance(receipt, dict):
+                failures.append(f"run.json missing artifact receipt for {name}")
+                continue
+            with artifact.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if receipt.get("sha256") != digest or receipt.get("bytes") != artifact.stat().st_size:
+                failures.append(f"{name} does not match run.json sha256 or byte count")
+            info = run.get("infographic")
+            if (
+                name == "infographic.png"
+                and isinstance(info, dict)
+                and info.get("published_sha256") != digest
+            ):
+                failures.append("infographic.png does not match run.json published_sha256")
 
     if board is not None:
         scenes = board.get("scenes")
@@ -237,14 +255,14 @@ def verify_provenance(
             probed = duration_probe(video)
             if probed is not None:
                 duration, duration_source = float(probed), "ffprobe"
-        if duration is None:
-            fallback = _run_duration(run)
-            if fallback is not None:
-                duration, duration_source = fallback, "run.json"
+            elif shutil.which("ffprobe") is None:
+                duration = _run_duration(run)
+                if duration is not None:
+                    duration_source = "run.json"
         if duration is None:
             failures.append(
-                "video duration unknown: ffprobe could not probe video.mp4 and "
-                "run.json records no duration/duration_seconds"
+                "video duration unknown: ffprobe could not probe video.mp4. "
+                "A recorded duration is usable only when ffprobe is unavailable."
             )
         elif not min_seconds <= duration <= max_seconds:
             failures.append(

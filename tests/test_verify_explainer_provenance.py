@@ -112,6 +112,12 @@ def test_changed_artifact_rejected(tmp_path: Path, name: str) -> None:
     assert name in _failures(_run_verifier(str(out)))
 
 
+def test_stale_published_hash_rejected(tmp_path: Path) -> None:
+    out = _make_explainer(tmp_path)
+    _edit_run(out, infographic={"verdict": "pass", "published_sha256": "0" * 64})
+    assert "published_sha256" in _failures(_run_verifier(str(out)))
+
+
 def test_missing_receipts_rejected(tmp_path: Path) -> None:
     out = _make_explainer(tmp_path)
     _edit_run(out, artifacts={})

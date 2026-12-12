@@ -714,7 +714,7 @@ def run_explain(
 
         artifacts = {
             name: _artifact_receipt(work / name) if (work / name).is_file() else None
-            for name in ("video.mp4", "page.html", "infographic.png")
+            for name in ("board.json", "video.mp4", "page.html", "infographic.png")
         }
         run = {
             "source": source.label,
