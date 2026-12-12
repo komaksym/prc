@@ -103,14 +103,18 @@ def new_test_count(path: str, kind: str, lines: Iterator[tuple[str, str]]) -> in
     rust_test = set[str]()
     for op, text in lines:
         if path.endswith(".rs"):
-            sides = {"+", "-"} if op == " " else {op}
             if text.strip() == "#[test]":
-                rust_test.update(sides)
+                if op in ("+", "-"):
+                    rust_test.add(op)
                 continue
-            if not rust_test.intersection(sides) or text.lstrip().startswith("#["):
+            if text.lstrip().startswith("#["):
+                continue
+            if op == " ":
+                rust_test.clear()
+            if op not in rust_test:
                 continue
             match = re.match(r"\s*(?:async\s+)?fn\s+(\w+)\s*\(", text)
-            rust_test.difference_update(sides)
+            rust_test.remove(op)
         elif kind == "test":
             match = re.match(
                 r"""\s*(?:async\s+)?def\s+(test_\w*)\s*\(|\s*(?:it|test)\(\s*["'\x60](.+?)["'\x60]""",

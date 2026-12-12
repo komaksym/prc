@@ -78,7 +78,7 @@ def test_new_test_functions_exclude_signature_edits(tmp_path: Path) -> None:
         path: b"def test_existing(arg): pass\n",
         large: b"#" + b"x" * 65536 + b"\n@pytest.mark.parametrize('x', [1, 2])\n"
         b"async def test_new(x): pass\n",
-        "src/lib.rs": b"#[test]\nfn old() -> () {}\n#[test]\nfn works() {}\nfn helper() {}\n",
+        "src/lib.rs": b"#[test]\nfn renamed() {}\n#[test]\nfn works() {}\nfn helper() {}\n",
     }
     change = custom_map(tmp_path, base, head)
     assert next(f for f in change.files if f.path == large).hunks == ()
