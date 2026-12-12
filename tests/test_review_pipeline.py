@@ -113,6 +113,7 @@ def test_overview_follows_cues_and_reports_uncited_sensitive_files() -> None:
         "scenes": [
             {
                 "type": "groups",
+                "review_question": "Do workers retry queued jobs?",
                 "cite": [{"line": "queue.py:11", "match": "retry"}],
                 "groups": [
                     {"id": "b", "title": "Worker", "sub": "Runs the job", "items": []},
@@ -130,7 +131,76 @@ def test_overview_follows_cues_and_reports_uncited_sensitive_files() -> None:
     assert "Partial coverage" in text and "1 of 2 changed files" in text
     assert "Docker or infrastructure" in text and "infra/main.tf" in text
     assert "queue.py:11" in text
+    assert "Do workers retry queued jobs?" in text
     assert "safe" not in text.lower()
+
+
+def test_overview_shows_the_grounded_input_literal(tmp_path: Path) -> None:
+    from prc.presentation.infographic import gate
+
+    scene = {
+        "type": "groups",
+        "groups": [
+            {
+                "id": "request",
+                "title": "Range",
+                "sub": "After · Suffix",
+                "items": [{"id": "header", "text": "bytes=-0", "ground": "bytes=-0"}],
+            }
+        ],
+    }
+    board = {"scenes": [scene]}
+    source = {"title": "Reject a zero suffix", "files": []}
+    info = review_graphic.brief(source, board, review(board, source))
+    assert any("bytes=-0" in line.text for line in info.lines)
+    png = tmp_path / "overview.png"
+    review_graphic.draw(info, png)
+    assert gate(png, info).verdict == "pass"
+
+
+def test_helper_call_links_the_first_test_that_uses_it() -> None:
+    source = {
+        "files": [
+            {
+                "path": "app.py",
+                "kind": "code",
+                "hunks": [
+                    {
+                        "lines": [
+                            {"op": "+", "new": 1, "text": "class Renderer:"},
+                        ]
+                    }
+                ],
+            },
+            {
+                "path": "test_app.py",
+                "kind": "test",
+                "hunks": [
+                    {
+                        "lines": [
+                            {"op": "+", "new": 4, "text": "    return Renderer()"},
+                            {"op": "+", "new": 6, "text": "def test_other():"},
+                            {"op": "+", "new": 9, "text": "def test_native_tokens():"},
+                            {"op": "+", "new": 10, "text": "    assert build().tokens()"},
+                        ]
+                    }
+                ],
+            },
+        ],
+        "symbols": [
+            {"path": "app.py", "qualname": "Renderer"},
+            {"path": "test_app.py", "qualname": "build", "span": [3, 4], "id": "helper"},
+            {
+                "path": "test_app.py",
+                "qualname": "test_native_tokens",
+                "span": [9, 10],
+                "id": "test",
+            },
+        ],
+        "edges": [{"source": "test", "target": "helper", "resolution": "exact", "status": "added"}],
+    }
+    board = {"scenes": [{"type": "groups", "cite": [{"line": "app.py:1", "match": "Renderer"}]}]}
+    assert review(board, source).stops[0].tests == (("test_app.py", 9),)
 
 
 def test_overview_without_source_or_flow_does_not_invent_evidence() -> None:

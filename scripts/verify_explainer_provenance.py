@@ -259,6 +259,13 @@ def verify_provenance(
                 duration = _run_duration(run)
                 if duration is not None:
                     duration_source = "run.json"
+            if board is not None and (probed is not None or "duration" in board):
+                from prc.explainer.media import verify_media
+
+                try:
+                    verify_media(video, out_dir / "narration.wav", float(board.get("duration", 0)))
+                except (TypeError, ValueError) as error:
+                    failures.append(str(error))
         if duration is None:
             failures.append(
                 "video duration unknown: ffprobe could not probe video.mp4. "

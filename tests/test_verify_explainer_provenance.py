@@ -103,6 +103,67 @@ def _failures(result: subprocess.CompletedProcess[str]) -> str:
     return "\n".join(receipt["failures"])
 
 
+@pytest.mark.parametrize(
+    ("variant", "failure"),
+    [
+        ("intact", ""),
+        ("silent", ""),
+        ("shifted", "narration"),
+        ("clipped", "frames"),
+        ("missing-wav", "narration.wav"),
+    ],
+)
+def test_decoded_media_with_fresh_receipts(tmp_path: Path, variant: str, failure: str) -> None:
+    out = _make_explainer(tmp_path)
+    wav = out / "narration.wav"
+    audio = "anullsrc=r=48000:cl=mono" if variant == "silent" else "sine=f=440.5:r=48000"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", audio, "-t", "80", str(wav)],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=32x32:r=30",
+            "-i",
+            str(wav),
+            "-af",
+            "adelay=1000" if variant == "shifted" else "anull",
+            "-t",
+            "69.267" if variant == "clipped" else "80",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(out / "video.mp4"),
+        ],
+        check=True,
+    )
+    if variant == "missing-wav":
+        wav.unlink()
+    (out / "board.json").write_text(json.dumps({"duration": 80, "scenes": [{"end": 80}]}))
+    run = json.loads((out / "run.json").read_text())
+    for path in out.iterdir():
+        if path.name != "run.json":
+            run["artifacts"][path.name] = {
+                "bytes": path.stat().st_size,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+    voice = "none" if variant == "silent" else "kokoro"
+    _edit_run(out, artifacts=run["artifacts"], voice=voice, duration=80, predicted_seconds=80)
+    result = _run_verifier(str(out), "--allow-voice", voice, probe=True)
+    if failure:
+        assert failure in _failures(result)
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("name", ["board.json", "page.html", "infographic.png", "video.mp4"])
 def test_changed_artifact_rejected(tmp_path: Path, name: str) -> None:
     out = _make_explainer(tmp_path)

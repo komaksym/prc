@@ -87,6 +87,32 @@ def _input_source(
     return None
 
 
+def _test_definition(m: dict[str, Any], path: str, line: int, changed: Changes) -> int:
+    symbols = {s["id"]: s for s in m.get("symbols", []) if s["path"] == path and s.get("span")}
+    helpers = {key for key, s in symbols.items() if s["span"][0] <= line <= s["span"][1]}
+    callers = {
+        edge["source"]
+        for edge in m.get("edges", [])
+        if edge["target"] in helpers
+        and edge.get("resolution") == "exact"
+        and edge["status"] != "removed"
+    }
+    definitions = []
+    for key in callers & symbols.keys():
+        symbol = symbols[key]
+        name = symbol["qualname"].rsplit(".", 1)[-1]
+        if not name.startswith("test_"):
+            continue
+        start, end = symbol["span"]
+        for n in range(start, end + 1):
+            if (path, n) in changed:
+                rows, pos = changed[path, n]
+                if re.search(rf"\bdef\s+{re.escape(name)}\s*\(", rows[pos]["text"]):
+                    definitions.append(n)
+                    break
+    return min(definitions, default=line)
+
+
 def review(board: dict[str, Any], m: dict[str, Any], repo: Path | None = None) -> Review:
     files = {f["path"]: f for f in m.get("files", [])}
     changed: Changes = {
@@ -133,7 +159,7 @@ def review(board: dict[str, Any], m: dict[str, Any], repo: Path | None = None) -
                 if (path, name) in symbols:
                     for test, n in test_calls.get(name, {}).items():
                         if all(p != test for p, _ in tests):
-                            tests.append((test, n))
+                            tests.append((test, _test_definition(m, test, n, changed)))
             groups = scene.get("groups", [])
             title = (
                 " · ".join(g["title"] for g in groups[:2]) or scene.get("label") or Path(path).name

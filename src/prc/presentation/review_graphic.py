@@ -54,7 +54,16 @@ def brief(m: dict[str, Any], board: dict[str, Any], review: Review) -> Infograph
         )
         for group in groups:
             lines.append(BriefLine("node", group["title"]))
-            lines.append(BriefLine("item", group["sub"]))
+            detail = group["sub"]
+            items = group.get("items", [])
+            if (
+                group is groups[0]
+                and len(items) == 1
+                and items[0].get("text")
+                and items[0].get("ground") == items[0].get("text")
+            ):
+                detail = items[0]["text"]
+            lines.append(BriefLine("item", detail))
     lines.append(BriefLine("label", "Where to review"))
     risks = card.risky(m) or card.risky(m, {"files": m.get("files", [])})
     prompts = [(f"Inspect {r.reason}", r.path) for r in risks[:1]]
@@ -75,7 +84,13 @@ def brief(m: dict[str, Any], board: dict[str, Any], review: Review) -> Infograph
         if stop.tests:
             test, line = stop.tests[0]
             evidence += f"  with  {Path(test).name}:{line}"
-        prompts.append((f"{'Verify' if stop.tests else 'Trace'} {subject}", evidence))
+        question = scene.get("review_question")
+        action = (
+            question
+            if isinstance(question, str) and question.strip()
+            else f"{'Verify' if stop.tests else 'Trace'} {subject}"
+        )
+        prompts.append((action, evidence))
         if len(prompts) == 3:
             break
     for action, evidence in prompts:
@@ -101,7 +116,8 @@ def draw(info: InfographicBrief, path: Path) -> None:
         for i, (name, detail) in enumerate(zip(labels("node"), labels("item"), strict=True)):
             if i:
                 content += "<i></i>" if info.relations else "<div></div>"
-            content += f"<section><strong>{name}</strong><p>{detail}</p></section>"
+            style = " class='literal'" if "=" in detail else ""
+            content += f"<section><strong>{name}</strong><p{style}>{detail}</p></section>"
         content += "</main>"
     content += f"<h2>{single('label')}</h2>"
     for action, evidence in zip(labels("panel"), labels("row"), strict=True):
@@ -124,6 +140,7 @@ def draw(info: InfographicBrief, path: Path) -> None:
             section:nth-child(3) { border-color:#245488; background:#e3effb }
             strong { display:block; font-size:42px; margin-bottom:16px }
             p { color:#284560; font-size:33px }
+            .literal { font: bold 40px Menlo,monospace; font-variant-numeric: slashed-zero }
             i, main>div { width:128px }
             i { height:6px; background:#146865; position:relative }
             i:after { content:""; position:absolute; right:0; top:-11px;
