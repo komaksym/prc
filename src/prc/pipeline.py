@@ -467,6 +467,7 @@ def _change_map_from_stored(stored: dict[str, object]) -> ChangeMap:
     tour = tuple(Step(s["kind"], tuple(s["focus"]), s["via"]) for s in raw_tour)
     return ChangeMap(
         pr=str(stored["pr"]),
+        oversized_tests_added=int(cast(Any, stored.get("oversized_tests_added", 0))),
         url=cast(Any, stored.get("url")),
         title=str(stored["title"]),
         author=str(stored["author"]),
