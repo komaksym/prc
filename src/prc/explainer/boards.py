@@ -94,4 +94,13 @@ def coverage(board: dict[str, Any], m: dict[str, Any]) -> str:
 def guide() -> str:
     from pathlib import Path
 
-    return (Path(__file__).resolve().parent / "assets" / "BOARD.md").read_text()
+    return (
+        "For a local review bundle, use the same checked board and map for all three outputs.\n"
+        "Use groups instead of diff scenes for System View. Give each arrow a short label.\n"
+        "Use three columns, up to two groups per column and up to three items per group.\n"
+        "Cite the most important changed line first and include related tests in the same scene.\n"
+        "Run prc explain --source SOURCE --map map.json --board board.json "
+        "--look sorting --voice kokoro --infographic local.\n"
+        "Check the infographic verdict in run.json. Keep generated files unchanged.\n\n"
+        + (Path(__file__).resolve().parent / "assets" / "BOARD.md").read_text()
+    )

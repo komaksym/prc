@@ -491,6 +491,156 @@
     });
   };
 
+  // A compact system drawing needs a directed path and room for each operation.
+  function shortScene(s) {
+    if (s.type !== 'groups' || !(s.cues || []).some(c => c.do === 'arrow')) return false;
+    const columns = [0, 1, 2].map(col => s.groups.filter(g => g.col === col));
+    const owners = new Map(s.groups.map(g => [g.id, g.col]));
+    return columns.every(col => col.length && col.length <= 2)
+      && s.groups.every(g => g.col >= 0 && g.col <= 2 && g.items.length <= 3 && g.title.length <= 24)
+      && s.cues.every(c => ['tone', 'mark'].includes(c.do)
+        || (c.do === 'arrow' && c.label && owners.get(c.to) === owners.get(c.from) + 1));
+  }
+
+  function operation(layer, title, color, at, jobs) {
+    const path = d => S('path', {d}, layer);
+    const rect = (x, y, width, height, opacity = .12) =>
+      S('rect', {x, y, width, height, rx: 6, fill: color, 'fill-opacity': opacity}, layer);
+    const move = (el, dx, dy, delay) => jobs.push(t => {
+      const k = prog(t, at + delay, 1.15);
+      el.setAttribute('transform', 'translate(' + dx*k + ' ' + dy*k + ')');
+    });
+    if (/checkpoint|pool|database|storage/i.test(title)) {
+      for (let y = -60; y <= 20; y += 40) {
+        path('M-108 ' + y + 'v40a108 24 0 0 0 216 0v-40');
+        path('M-78 ' + (y + 28) + 'h18');
+      }
+      S('ellipse', {cy:-60, rx:108, ry:24}, layer);
+    } else if (/targets|aliases/i.test(title)) {
+      for (let i=0; i<3; i++) {
+        const row = rect(-99,-80+i*55,198,41);
+        path('M-74 '+(-60+i*55)+'h'+[100,139,82][i]);
+        jobs.push(t => row.setAttribute('fill-opacity', .12+.32*prog(t,at+.45*i)));
+      }
+    } else if (/parser|filter|router/i.test(title)) {
+      path('M-112 -75H112L29 14V67L-29 92V14Z').setAttribute('fill', rgba(color,.13));
+      for (let i=0; i<3; i++) move(rect(-64+i*52,-54,22,22,.55), 52-i*52, 94, .3*i);
+    } else if (/renderer|message|chat/i.test(title)) {
+      rect(-113,-68,226,108);
+      path('M-78 40v33l42 -33');
+      for (let i=0; i<3; i++) move(rect(-80+i*62,-32,34,34,.5), 10, 0, .35*i);
+    } else if (/cache|sparse|index|block|draft/i.test(title)) {
+      const packed = /cache/i.test(title);
+      for (let i=0; i<16; i++) {
+        const col=i%4, row=Math.floor(i/4);
+        const tile = rect(-112+col*58, -75+row*40, 42, 28, .16);
+        if (packed) move(tile,-16*col,0,row*.19);
+        else if ([0,2,5,7,10,13].includes(i)) {
+          jobs.push(t => tile.setAttribute('fill-opacity', .16+.7*prog(t,at+row*.27)));
+        }
+      }
+      if (packed) {
+        const scale=rect(72,-75,32,148,.65);
+        jobs.push(t => scale.setAttribute('opacity',prog(t,at+1.4)));
+      }
+    } else if (/stream|connection/i.test(title)) {
+      for (let i=0; i<4; i++) {
+        const y = -82 + 55*i;
+        const lane = path('M-114 0C-66 0 -81 '+y+' -40 '+y+'H40C81 '+y+' 66 0 114 0');
+        const token = makeSortToken(layer, [C.gold,C.blue,C.green,C.text][i], false, null);
+        jobs.push(t => {
+          const p = lane.getPointAtLength(lane.getTotalLength()*prog(t,at+.22*i,3));
+          token.setAttribute('transform','translate('+p.x+' '+p.y+')');
+        });
+      }
+    } else if (/score|length|schedul|parallel/i.test(title)) {
+      const stagger = /schedul/i.test(title);
+      for (let i=0; i<4; i++) {
+        const bar = rect(-115+(stagger ? i*35 : 0), i*42-76, 0, 22, .45);
+        const width = stagger ? 124 : [208,134,230,165][i];
+        jobs.push(t => bar.setAttribute('width', width*prog(t,at+.24*i,1.3)));
+      }
+    } else if (/target|output|result|tests?|CI\b/i.test(title)) {
+      for (let i=0; i<3; i++) {
+        const y = -55 + 55*i;
+        const tick = path('M-102 '+y+'l14 14 29 -32');
+        jobs.push(t => tick.setAttribute('opacity', prog(t, at+.35*i)));
+        path('M-27 '+y+'h'+[130,88,111][i]);
+      }
+    } else {
+      rect(-81,-81,162,162);
+      rect(-50,-50,100,100,.32);
+      for (let i=-60; i<=60; i+=30) for (const sign of [-1,1]) {
+        path('M'+i+' '+sign*81+'v'+sign*20+' M'+sign*81+' '+i+'h'+sign*20);
+      }
+    }
+  }
+
+  function operations(s, root) {
+    const svg = S('svg', {width:W, height:H, viewBox:'0 0 1920 1080',
+      'stroke-linecap':'round', 'stroke-linejoin':'round'}, root);
+    const jobs = [], points = new Map();
+    const arrows = s.cues.filter(c => c.do === 'arrow');
+    for (const g of s.groups) {
+      const peers = s.groups.filter(p => p.col === g.col);
+      const x = 340 + g.col * 620;
+      const y = peers.length === 1 ? 480 : 285 + peers.indexOf(g)*375;
+      points.set(g.id, {x,y});
+      const incoming = arrows.filter(c => c.to === g.id);
+      const at = incoming.length ? Math.min(...incoming.map(c => c.t)) - .4 : s.start;
+      const color = [C.blue,C.gold,C.green][g.col];
+      const layer = S('g', {transform:'translate('+x+' '+y+')'}, svg);
+      const icon = S('g', {fill:'none', stroke:color, 'stroke-width':5}, layer);
+      operation(icon, g.title, color, at, jobs);
+      for (const cue of s.cues.filter(c => c.id === g.id || g.items.some(i => i.id === c.id))) {
+        const tone = TONE[cue.tone] || color;
+        if (cue.do === 'mark') {
+          const mark = S('text',{x:140, y:72, fill:tone, 'font-size':54},layer);
+          mark.textContent = cue.text;
+          jobs.push(t => mark.setAttribute('opacity',prog(t,cue.t)));
+        } else if (cue.do === 'tone') {
+          const ring = S('circle',{r:123,stroke:tone,'stroke-width':4,fill:'none'},layer);
+          jobs.push(t => ring.setAttribute('opacity',prog(t,cue.t,.25)*(1-prog(t,cue.t+.5,.8))));
+        }
+      }
+      const label = S('text', {y:-128, fill:color, 'font-size':46, 'text-anchor':'middle'}, layer);
+      label.textContent = g.title;
+      if (label.getComputedTextLength() > 560) label.setAttribute('font-size',46*560/label.getComputedTextLength());
+      jobs.push(t => layer.setAttribute('opacity',prog(t,at,.45)));
+      const items = g.items.filter(it => it.line);
+      if (window.PRC) items.forEach((it,i) => {
+        const hit = D('source-dot', String(i+1), root);
+        hit.title = it.text;
+        hit.dataset.id = it.id;
+        hit.style.left = (x - 26 + (i-(items.length-1)/2)*70)+'px';
+        hit.style.top = (y+115)+'px';
+        jobs.push(t => hit.style.opacity = prog(t,at,.45));
+      });
+    }
+    for (const c of arrows) {
+      const a=points.get(c.from), b=points.get(c.to), mid=(a.x+b.x)/2;
+      const path=S('path', {d:'M'+(a.x+132)+' '+a.y+'C'+mid+' '+a.y+' '+mid+' '+b.y+' '+(b.x-132)+' '+b.y,
+        fill:'none', stroke:C.blue, 'stroke-width':4}, svg);
+      const length=path.getTotalLength();
+      const label=S('text',{x:mid, y:(a.y+b.y)/2-30, fill:C.text, 'font-size':32, 'text-anchor':'middle',
+        stroke:C.bg, 'stroke-width':12, 'paint-order':'stroke'},svg);
+      label.textContent=c.label;
+      if(label.getComputedTextLength()>300) label.setAttribute('font-size',32*300/label.getComputedTextLength());
+      jobs.push(t => label.setAttribute('opacity',prog(t,c.t-.3)));
+      const duration=Math.max(.35,Math.min(1.7,(s.fade[0]-c.t)*.55));
+      jobs.push(t => path.setAttribute('opacity',.55*prog(t,c.t-.3)));
+      for (let i=0;i<5;i++) {
+        const token=makeSortToken(svg, c.tone === 'bad' ? C.red : C.gold, false, null);
+        jobs.push(t => {
+          const u=(t-c.t)/duration-i*.19, p=path.getPointAtLength(clamp(u)*length);
+          token.setAttribute('transform','translate('+p.x+' '+p.y+') scale(1.6)');
+          token.setAttribute('opacity',clamp(12*Math.min(u,1-u)));
+        });
+      }
+    }
+    return t => jobs.forEach(job => job(t));
+  }
+
   MAKERS.groups = (s, root) => {
     const groups = {}, items = {}, flies = [], arrows = [], marks = [], notes = [];
     const tones = t => ({ bad: C.red, good: C.green, info: C.gold, blue: C.blue }[t] || C.blue);
@@ -1164,10 +1314,20 @@
     D('eheader', B.header, root);
     const cap = D('ecap', null, root), foot = D('efoot', null, root), bar = D('ebar', null, root);
     if (sceneIndex == null) window.lint = [];
+    const system = isSorting && !B.scenes.some(s => s.type === 'diff');
+    const shortLabels = system && B.scenes.some(shortScene);
     const scenes = B.scenes
       .map((s, idx) => ({ s, idx }))
       .filter(x => sceneIndex == null || x.idx === sceneIndex)
-      .map(x => { const r = D('scene', null, stage); return { s: x.s, root: r, update: MAKERS[x.s.type](x.s, r), after: x.idx ? B.scenes[x.idx - 1].end : -Infinity }; });
+      .map(({s, idx}) => {
+        const r = D('scene', null, stage);
+        if (shortLabels && s.type === 'list' && !s.code) {
+          s = {...s, items:s.items.map(it => ({...it, text:it.text.replace(/^test_/, '').replaceAll('_',' ')}))};
+        }
+        const compact = system && shortScene(s);
+        const maker = compact ? operations : MAKERS[s.type];
+        return {s, root:r, compact, update:maker(s,r), after:idx ? B.scenes[idx-1].end : -Infinity};
+      });
     const sentences = scenes.flatMap(sc => (sc.s.nocap ? [] : sc.s.sentences));
     let lastCap, lastFoot;
     // The footer names receipts; on the clickable page each receipt opens its line on GitHub.
@@ -1189,8 +1349,8 @@
       if (cur !== lastCap) { cap.innerHTML = cur ? fmt(cur.text).replace(/(\S+-\S+)/g, '<span style="white-space:nowrap">$1</span>') : ''; lastCap = cur; }
       cap.style.opacity = cur ? Math.min(prog(t, cur.start - 0.15, 0.15), 1 - prog(t, cur.start + cur.dur + 0.1, 0.15)) : 0;
       const sc = scenes.find(x => t >= x.s.start && t < x.s.end);
-      const f = sc ? sc.s.footer || '' : '';
-      if (f !== lastFoot) { foot.innerHTML = sc ? footHTML(sc.s) : ''; lastFoot = f; }
+      const f = sc && !sc.compact ? sc.s.footer || '' : '';
+      if (f !== lastFoot) { foot.innerHTML = f ? footHTML(sc.s) : ''; lastFoot = f; }
       foot.style.opacity = sc ? Math.min(prog(t, sc.s.start + 0.3, 0.5), 1 - prog(t, ...sc.s.fade)) : 0;
       bar.style.width = `${(t / B.duration) * 100}%`;
     };

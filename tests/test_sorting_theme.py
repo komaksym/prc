@@ -232,6 +232,38 @@ def test_sorting_renders_geometric_primitives_and_seek_safe_tokens(tmp_path: Pat
         browser.close()
 
 
+def test_system_view_uses_short_labels_and_keeps_interactive_sources(tmp_path: Path) -> None:
+    from playwright.sync_api import sync_playwright
+
+    from prc.explainer.check import verify_board
+    from prc.explainer.page import render_page
+    from prc.explainer.render import render
+    from prc.explainer.voice import NoneBackend
+
+    m, board = _sorting_board()
+    scene = board["scenes"][1]
+    scene["groups"][0]["title"] = "Checkpoint"
+    scene["groups"][2]["items"][0].pop("kind")
+    scene["cues"].pop()
+    facts = verify_board(board, m)
+    render(board, m, facts, tmp_path, NoneBackend(), keys_only=True)
+    render_page(board, m, tmp_path, board["duration"], has_video=False)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto((tmp_path / "player.html").as_uri())
+        page.evaluate("seek(window.BOARD.duration - 0.6)")
+        assert page.locator(".scene:visible").get_by_text("Checkpoint", exact=True).is_visible()
+        assert "loader.py" not in page.locator(".scene:visible").inner_text()
+        assert not page.locator(".efoot").inner_text()
+        page.goto((tmp_path / "page.html").as_uri())
+        page.locator("#next").click()
+        assert page.locator("#scale .pg-hit").count() == 3
+        page.locator("#scale .pg-hit").first.click()
+        assert page.locator("#panel-diff .hk-hit").count() == 1
+        browser.close()
+
+
 def test_dark_look_remains_unchanged_without_sorting_svg_layer(tmp_path: Path) -> None:
     from playwright.sync_api import sync_playwright
 
