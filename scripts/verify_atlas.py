@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -37,6 +38,13 @@ def verify(source: Path, out: Path) -> None:
                 item.click()
                 assert item.locator("..").locator("pre").first.is_visible()
             assert page.locator("details[open]").count() == 6
+            board = json.loads(Path("eval/vllm-71659.json").read_text())
+            expected = [
+                f"https://github.com/vllm-project/vllm/blob/{board['head']}/{path}#L{start}-L{end}"
+                for part in board["parts"]
+                for path, start, end, _ in part["refs"]
+            ]
+            assert [a.get_attribute("href") for a in page.locator("details a").all()] == expected
             assert "Qwen4ExpForConditionalGeneration" in page.locator("article").inner_text()
             page.screenshot(path=out / f"article-{width}.png", full_page=True)
             page.reload()

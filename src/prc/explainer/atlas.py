@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import quote
 
 from prc.explainer.voice import KokoroBackend
 from prc.gitutil import read_blob
@@ -24,7 +25,7 @@ class Part:
     speech: str
     refs: list[tuple[str, int, int, str]]
 
-    def evidence(self, repo: Path, head: str) -> str:
+    def evidence(self, repo: Path, head: str, project: str) -> str:
         if not self.refs:
             raise ValueError(f"No sources for {self.label}")
         blocks = []
@@ -33,8 +34,10 @@ class Part:
             excerpt = "\n".join(lines[start - 1 : end])
             if not (1 <= start <= end <= len(lines) and match and match in excerpt):
                 raise ValueError(f"Stale evidence at {path}:{start}-{end}")
+            href = f"{project}/blob/{head}/{quote(path)}#L{start}-L{end}"
             blocks.append(
-                f"<b>{escape(path)} · lines {start}–{end}</b><pre>{escape(excerpt)}</pre>"
+                f'<a href="{href}"><b>{escape(path)} · lines {start}–{end}</b></a>'
+                f"<pre>{escape(excerpt)}</pre>"
             )
         return "".join(blocks)
 
@@ -118,13 +121,14 @@ def render(board: Path, map_path: Path, repo: Path, out: Path) -> None:
     groups = spec["sections"]
     if not groups or len(parts) != 3 * len(groups):
         raise ValueError("Each row needs three components")
-    evidence = [part.evidence(repo, head) for part in parts]
     title = escape(spec["title"])
     doc = f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{STYLE}</style>'
     url = source["url"]
     if not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", url):
         raise ValueError("Expected a GitHub pull request URL")
-    commit = url.rsplit("/pull/", 1)[0] + "/commit/" + head
+    project = url.rsplit("/pull/", 1)[0]
+    evidence = [part.evidence(repo, head, project) for part in parts]
+    commit = f"{project}/commit/{head}"
     mast = f"""<header>Architecture review &nbsp; / &nbsp; <a href="{url}">{escape(source["pr"])}</a> &nbsp; · &nbsp; <a href="{commit}">{head[:9]}</a></header>"""
     hero = f'{mast}<h1>{title}</h1><p class="lead">{escape(spec["intro"])}</p>'
     article = (
