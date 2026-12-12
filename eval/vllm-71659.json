@@ -1,0 +1,131 @@
+{
+  "head": "90d317c06a31765c1ab8326ac1afe60533be01a4",
+  "title": "How vLLM loads Qwen4 MoE",
+  "intro": "A checkpoint carries two names. One tells Transformers how to read its settings. The other tells vLLM which model to run.",
+  "sections": [
+    "Loading the model",
+    "Serving a request"
+  ],
+  "parts": [
+    {
+      "art": "layers",
+      "label": "Checkpoint",
+      "title": "Two names on disk",
+      "summary": "Model type + architecture",
+      "body": "The test writes a Qwen4 mixture-of-experts checkpoint. Its model type describes the configuration. Its architecture names the public class. Follow those fields separately through the loader.",
+      "speech": "How does V L L M load a Kwen four mixture of experts model? The checkpoint gives it two names. One describes the settings. The other identifies the model.",
+      "refs": [
+        [
+          "tests/models/qwen4_exp/test_config.py",
+          69,
+          75,
+          "qwen4_moe"
+        ]
+      ]
+    },
+    {
+      "art": "adapter",
+      "label": "Config adapter",
+      "title": "Translate the settings",
+      "summary": "Text and vision → Qwen4Exp",
+      "body": "The temporary adapter rewrites the top-level type for Transformers. It also translates each nested type when that section exists. A checkpoint without vision settings skips the vision rewrite.",
+      "speech": "The loader translates the settings into a format the existing model understands. It checks text and vision separately, so a missing vision section stays missing.",
+      "refs": [
+        [
+          "vllm/transformers_utils/config.py",
+          447,
+          458,
+          "Qwen4ExpConfig.from_dict"
+        ]
+      ]
+    },
+    {
+      "art": "chip",
+      "label": "Registry",
+      "title": "Reuse the model",
+      "summary": "Public name → existing class",
+      "body": "The registry gives the public MoE architecture an alias. Both names select the existing Qwen4Exp implementation. The loader test keeps the public architecture visible and checks the internal type, tokenizer mode and class identity.",
+      "speech": "The registry handles the second name. It points the new architecture at the existing model class. The loader test checks that identity and the tokenizer mode.",
+      "refs": [
+        [
+          "vllm/model_executor/models/registry.py",
+          647,
+          654,
+          "Qwen4MoeForConditionalGeneration"
+        ],
+        [
+          "tests/models/qwen4_exp/test_config.py",
+          79,
+          86,
+          "assert model_cls is"
+        ]
+      ]
+    },
+    {
+      "art": "input",
+      "label": "Chat input",
+      "title": "Encode the conversation",
+      "summary": "Messages → native tokens",
+      "body": "Before inference, the renderer applies the model’s chat format. The test compares token IDs. Two prompts can look identical on screen and still give the model different tokens.",
+      "speech": "Now follow a request. The renderer turns chat messages into tokens. The test checks the actual token numbers, because matching the visible text alone can hide a difference.",
+      "refs": [
+        [
+          "vllm/renderers/qwen4.py",
+          66,
+          70,
+          "Qwen4Renderer"
+        ],
+        [
+          "tests/renderers/test_qwen4.py",
+          87,
+          105,
+          "native_token_ids"
+        ]
+      ]
+    },
+    {
+      "art": "memory",
+      "label": "Attention",
+      "title": "Choose a kernel",
+      "summary": "Four-bit cache · GPU-specific kernels",
+      "body": "For the four-bit NVFP4 cache, the NVIDIA path selects PrimTS on SM100 and the default paged kernel on SM89 and SM90. AMD has a separate eligibility check for AITER scoring. Loading the model alone cannot establish kernel support.",
+      "speech": "Attention depends on the hardware. With a four bit cache, different generations of Nvidia chips use different kernels. On AMD hardware, the scorer has its own eligibility checks.",
+      "refs": [
+        [
+          "vllm/models/qwen4_exp/nvidia/qsa.py",
+          301,
+          306,
+          "PrimTS"
+        ],
+        [
+          "vllm/models/qwen4_exp/amd/ops/qsa.py",
+          1020,
+          1027,
+          "AITER"
+        ]
+      ]
+    },
+    {
+      "art": "output",
+      "label": "Chat output",
+      "title": "Separate the response",
+      "summary": "Reasoning, tools and answer",
+      "body": "The Python parser builds on the Qwen3 grammar. Qwen4 requires a control token to start a tool call. If the model quotes a tool call in ordinary text, the client should receive that text as part of the answer.",
+      "speech": "Finally, the parser looks for a special token before it opens a tool call. That lets the model quote an example in its answer without asking the client to run it.",
+      "refs": [
+        [
+          "vllm/parser/qwen4.py",
+          1,
+          10,
+          "Qwen4"
+        ],
+        [
+          "vllm/parser/qwen4.py",
+          42,
+          49,
+          "Qwen4Parser"
+        ]
+      ]
+    }
+  ]
+}
