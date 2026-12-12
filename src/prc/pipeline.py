@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import shutil
 import sys
@@ -548,6 +549,17 @@ def _publish_explain(work: Path, out: Path, *, failed_gate: bool = False) -> Pat
     return out
 
 
+def _artifact_receipt(path: Path) -> dict[str, object]:
+    """Filename receipt for run.json: byte count and sha256 of the staged file."""
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return {"bytes": size, "sha256": digest.hexdigest()}
+
+
 def run_explain(
     source: PullRequestSource,
     ref: PrRef,
@@ -700,6 +712,10 @@ def run_explain(
             )
         )
 
+        artifacts = {
+            name: _artifact_receipt(work / name) if (work / name).is_file() else None
+            for name in ("video.mp4", "page.html", "infographic.png")
+        }
         run = {
             "source": source.label,
             "pr": used["pr"],
@@ -708,16 +724,22 @@ def run_explain(
             "map_source": map_source,
             "board": str(board_path) if board_path else None,
             "check": check_detail,
+            "check_passed": check_passed,
             "voice": backend.name,
             "look": look_name,
             "estimate_seconds": round(estimate, 2),
             "predicted_seconds": round(predicted, 2),
+            "duration": round(duration, 2),
             "duration_seconds": round(duration, 2),
             "fps": explain_render.FPS,
             "page": str(page_out) if page_out else None,
             "comment": str(comment_md),
+            "artifacts": artifacts,
             "infographic": {
                 "status": info_status,
+                "verdict": (
+                    "pass" if published_path is not None else ("fail" if infographics else None)
+                ),
                 "published_sha256": published_sha,
                 "attempts": [
                     {key: record[key] for key in ("name", "sha256", "verdict")}
